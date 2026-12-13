@@ -1,6 +1,6 @@
 """Generate synthetic OCR test images (spec Appendix B, items 1-10 — the
 ones phase 2 needs; items 11-22 depend on features built in later phases
-and on real P5X screenshots).
+and on real game screenshots).
 
 Usage: python tools/make_fixtures.py
 Writes PNGs + a manifest.json (expected text per image, for accuracy

@@ -1,14 +1,8 @@
-import cv2
-from pathlib import Path
-
-import pytest
-
-from gametrans.layout import Block, OcrLine, group_display_type
 from gametrans.profiles import load_all_profiles, parse_profile
 from gametrans.review_log import ReviewLog
 from gametrans.textrules import TextRules
 
-FIXTURES = Path(__file__).parent / "fixtures"
+
 
 
 def _rules(**kw):
@@ -34,15 +28,13 @@ def test_invalid_skip_regex_is_ignored():
     assert not _rules(skip_patterns=["("]).should_skip("anything")
 
 
-def test_real_p5x_profile_has_rules_and_regions():
-    p = load_all_profiles("profiles")["p5x"]
-    assert {"title_banner", "menu_bar", "dialogue_box"} <= {r.name for r in p.regions}
-    assert p.overrides and p.skip_patterns and p.ocr_fixes
+def test_shipped_game_profile_matches_its_window_and_has_rules():
+    from gametrans.profiles import select_profile
 
-
-def test_group_display_type_leaves_small_lines_alone():
-    lines = [OcrLine(0, 0, 80, 20, "Start", 0.9), OcrLine(0, 30, 80, 50, "Quit", 0.9)]
-    assert group_display_type(lines, 900) == lines
+    profiles = load_all_profiles("profiles")
+    assert select_profile(profiles, "game.exe", "REC") == "rec"
+    assert select_profile(profiles, "obs64.exe", "Recording - OBS") == "generic"
+    assert profiles["rec"].overrides and profiles["rec"].skip_patterns
 
 
 def test_review_log_is_off_by_default_and_dedupes(tmp_path):
@@ -56,38 +48,15 @@ def test_review_log_is_off_by_default_and_dedupes(tmp_path):
     assert len(path.read_text(encoding="utf-8").splitlines()) == 1
 
 
-@pytest.mark.skipif(not Path("models/ocr/en/en_PP-OCRv3_rec_infer.onnx").exists(), reason="OCR model missing")
-def test_full_home_screen_reads_title_as_one_phrase():
-    from gametrans.ocr import run_ocr
-    from gametrans.ocr_post import clean_text
-
-    img = cv2.imread(str(FIXTURES / "p5x_home.png"))
-    lines = [OcrLine(l.x1, l.y1, l.x2, l.y2, clean_text(l.text), l.score) for l in run_ocr(img, {})]
-    texts = [l.text for l in group_display_type(lines, img.shape[0])]
-    assert "The New Phantom Thieves! Have Arrived!" in texts or any(
-        t.startswith("The New Phantom") and t.endswith("Arrived!") for t in texts
-    )
-    for word in ("NEWS", "CHARACTERS", "FEATURE", "Support", "FAQ", "Google Play"):
-        assert word in texts
-
-
 def test_long_labels_match_approximately_but_short_ones_do_not():
     r = _rules(overrides={"The New Phantom Thieves Have Arrived!": "ok", "NEWS": "ข่าว"})
     assert r.override("The New Phantom lave Arrived!") == "ok"
     assert r.override("NEW") is None
 
 
-def test_shipped_p5x_skip_patterns_match_logo():
-    # regression: "\b" written unescaped in JSON became a backspace char,
-    # so the "PERSONA 5" logo pattern could never match
-    import json
-    from pathlib import Path
-
-    data = json.loads((Path(__file__).parent.parent / "profiles" / "p5x.json").read_text(encoding="utf-8"))
-    assert not any("\x08" in p for p in data["skip_patterns"])
-    from gametrans.profiles import parse_profile
-    from gametrans.textrules import TextRules
-
-    rules = TextRules.from_profile(parse_profile(data))
-    assert rules.should_skip("PERSONA 5 The Phantom X")
-    assert not rules.should_skip("School Life")
+def test_shipped_skip_patterns_skip_noise_but_not_dialogue():
+    rules = TextRules.from_profile(load_all_profiles("profiles")["rec"])
+    for noise in ("WED.3", "MON.", "PLACE HOL DER", "1000PP"[:4], "X5", "103/103"):
+        assert rules.should_skip(noise), noise
+    for text in ("No", "Buy?", "4 Dexterity", "My clothes... I seem to keep misplacing them..."):
+        assert not rules.should_skip(text), text

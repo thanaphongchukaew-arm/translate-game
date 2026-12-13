@@ -43,6 +43,11 @@ _PROTECT_RE = re.compile(
 )
 
 _HAS_LETTER_RE = re.compile(r"[^\W\d_]", re.UNICODE)
+# amounts with a unit ("1000PP", "50G", "x11"): nothing to translate
+_AMOUNTS_RE = re.compile(r"^[\W_]*(?:[xX]?\d[\d.,/]*[A-Za-z]{0,3}(?![A-Za-z])[\W_]*)+$")
+# one or two letters are cut-off text or an icon, apart from these words
+_FRAGMENT_RE = re.compile(r"^(?:(?![A-Za-z])\S)*[A-Za-z]{1,2}(?:(?![A-Za-z])\S)*$")
+_SHORT_WORDS = frozenset("ah go hi me my no oh ok on so up we".split())
 
 
 @dataclass(frozen=True)
@@ -54,14 +59,28 @@ class Prepared:
 
 def _sentence_case_if_all_caps(text: str) -> str:
     if len(text) > 3 and text.isupper() and _HAS_LETTER_RE.search(text):
-        return text[0] + text[1:].lower()
+        # words holding digits are amounts or codes ("6,160P"): keep them
+        cased = " ".join(w if any(c.isdigit() for c in w) else w.lower() for w in text.split(" "))
+        return text[0] + cased[1:]
     return text
+
+
+def _untranslatable(text: str) -> bool:
+    if _AMOUNTS_RE.match(text):
+        return True
+    if not _FRAGMENT_RE.match(text):
+        return False
+    return "".join(c for c in text if c.isalpha()).lower() not in _SHORT_WORDS
 
 
 def prepare(text: str, glossary: Mapping[str, str]) -> Prepared:
     mapping: dict[str, str] = {}
     counter = 0
-    working = _sentence_case_if_all_caps(text)
+    # OCR keeps the on-screen line breaks; they are wrapping, not sentences
+    flat = " ".join(text.split())
+    if _untranslatable(flat):
+        return Prepared(text=flat, restore=lambda translated: translated, skip=True)
+    working = _sentence_case_if_all_caps(flat)
 
     def _protect_sub(m: re.Match[str]) -> str:
         nonlocal counter

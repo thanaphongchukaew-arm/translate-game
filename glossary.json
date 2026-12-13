@@ -12,6 +12,19 @@
     "Skip": "ข้าม",
     "Auto": "อัตโนมัติ",
     "Claim All": "รับทั้งหมด",
-    "Insufficient resources": "ทรัพยากรไม่เพียงพอ"
+    "Insufficient resources": "ทรัพยากรไม่เพียงพอ",
+    "Auto-skip": "ข้ามอัตโนมัติ",
+    "Skip All": "ข้ามทั้งหมด",
+    "Save": "บันทึก",
+    "Load": "โหลด",
+    "Log": "ประวัติ",
+    "Settings": "ตั้งค่า",
+    "Back": "กลับ",
+    "Yes": "ใช่",
+    "No": "ไม่",
+    "New Game": "เกมใหม่",
+    "History": "ประวัติ",
+    "Quit": "ออกจากเกม",
+    "Gallery": "แกลเลอรี"
   }
 }

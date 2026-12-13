@@ -12,7 +12,7 @@ from PySide6 import QtWidgets  # noqa: E402
 from gametrans.layout import Block
 from gametrans.pipeline import FrameResult, Pipeline, TranslatedBlock
 from gametrans.platform_win import MonitorInfo
-from gametrans.ui_second_screen import MirrorWindow, PanelWindow, _median_fill_color, _frame_to_qimage
+from gametrans.ui_second_screen import MirrorWindow, PanelWindow, _frame_to_qimage
 
 
 @pytest.fixture(scope="module")
@@ -27,18 +27,6 @@ def _monitor(index=1, left=1920):
 
 def _block(x1=10, y1=10, x2=100, y2=40):
     return Block(id=0, x1=x1, y1=y1, x2=x2, y2=y2, text="Hello", line_h=20.0, first_seen=0.0, last_seen=0.0, stable_cycles=1, stable_since=0.0)
-
-
-def test_median_fill_color_uniform_region_returns_that_color():
-    frame = np.full((100, 100, 3), (50, 100, 200), dtype=np.uint8)  # BGR
-    r, g, b = _median_fill_color(frame, 20, 20, 60, 60)
-    assert (r, g, b) == (200, 100, 50)  # returned as RGB
-
-
-def test_median_fill_color_handles_edge_box_without_crashing():
-    frame = np.zeros((50, 50, 3), dtype=np.uint8)
-    color = _median_fill_color(frame, 0, 0, 5, 5)
-    assert len(color) == 3
 
 
 def test_frame_to_qimage_has_correct_dimensions():
@@ -116,7 +104,7 @@ def test_mirror_window_does_not_mutate_the_shared_raw_frame(qapp):
     win.repaint()
     win.close()
 
-    assert np.array_equal(frame, original), "MirrorWindow must copy the raw frame before drawing on it"
+    assert np.array_equal(frame, original), "MirrorWindow must never draw into the shared raw frame"
 
 
 def test_mirror_window_background_updates_even_when_blocks_are_stale(qapp):

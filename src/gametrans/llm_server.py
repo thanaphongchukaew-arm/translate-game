@@ -1,13 +1,6 @@
-"""Tier-2 LLM server management: health-check and (for llama-server)
-start/stop a local HTTP inference server, always on 127.0.0.1 only (spec
-section 11.2: "เชื่อมผ่าน 127.0.0.1 เท่านั้น").
-
-NOT exercised end-to-end in this project yet: the user chose to skip
-installing Ollama/llama-server for now since tier 1 alone already meets
-the speed/quality bar (see DECISIONS.md phase 4). This module is coded
-and unit-tested against a fake local HTTP server standing in for the real
-thing, but has not been run against an actual Ollama or llama-server
-process. Report status honestly until that verification happens.
+"""Local LLM server management: health-check and start/stop of a
+llama-server process, always on 127.0.0.1 only (spec section 11.2:
+"เชื่อมผ่าน 127.0.0.1 เท่านั้น"). Used by translate_llm.py.
 """
 from __future__ import annotations
 
@@ -54,13 +47,14 @@ def check_ollama(host: str = "127.0.0.1", port: int = 11434, timeout_s: float = 
 
 
 class LlamaServerProcess:
-    """Starts/stops a `llama-server` binary as a subprocess. The binary
-    itself (tools/bin/llama-server.exe, per spec section 11.2) is not
-    bundled by this project yet -- start() will fail with FileNotFoundError
-    until the user places one there, and callers must treat that as
-    "tier 2 unavailable", not a crash (spec section 15's fallback table)."""
+    """Starts/stops a `llama-server` binary as a subprocess. A missing
+    binary means "LLM unavailable", never a crash (spec section 15)."""
 
-    def __init__(self, binary_path: str, model_path: str, host: str = "127.0.0.1", port: int = 8089) -> None:
+    def __init__(
+        self, binary_path: str, model_path: str, host: str = "127.0.0.1", port: int = 8089,
+        extra_args: Optional[list[str]] = None,
+    ) -> None:
+        self.extra_args = list(extra_args or [])
         self.binary_path = binary_path
         self.model_path = model_path
         self.host = host
@@ -73,9 +67,13 @@ class LlamaServerProcess:
             "--model", self.model_path,
             "--host", self.host,
             "--port", str(self.port),
+            *self.extra_args,
         ]
         try:
-            self._process = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self._process = subprocess.Popen(
+                args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
         except (OSError, FileNotFoundError) as exc:
             logger.warning("llm_server: cannot start llama-server (%s)", exc)
             return False
@@ -100,6 +98,10 @@ class LlamaServerProcess:
         except subprocess.TimeoutExpired:
             self._process.kill()
         self._process = None
+
+    @property
+    def process(self) -> Optional[subprocess.Popen]:
+        return self._process
 
     @property
     def is_running(self) -> bool:

@@ -150,7 +150,7 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 def get_foreground_window_info() -> tuple[str, str]:
     """Returns (process_name, window_title) of the current foreground
-    window, e.g. ("PhantomX.exe", "Persona 5: The Phantom X") -- used for
+    window, e.g. ("game.exe", "REC") -- used for
     automatic profile selection (spec section 3E/3B). Returns ("", "") if
     it can't be determined (no crash either way)."""
     try:

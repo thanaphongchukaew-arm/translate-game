@@ -11,6 +11,7 @@ import sys
 
 from PySide6 import QtCore, QtWidgets
 
+from gametrans.config import save_user_setting
 from gametrans.overlay import OverlayWindow
 from gametrans.pipeline import FrameResult, Pipeline, StatusUpdate
 from gametrans.platform_win import MOD_ALT, MOD_CONTROL, enumerate_monitors, exclude_from_capture, register_hotkey, unregister_hotkey
@@ -51,6 +52,8 @@ class _HotkeyFilter(QtCore.QAbstractNativeEventFilter):
         return False, 0
 
 logger = logging.getLogger("gametrans.ui_main")
+
+_FPS_CHOICES = (30, 45, 60, 75, 90, 120, 144)
 
 _MODE_LABELS = {
     "A": "A — Overlay ทับเกม (จอเดียว)",
@@ -257,7 +260,15 @@ class MainWindow(QtWidgets.QWidget):
         for m in self._monitors:
             self.output_monitor_combo.addItem(self._monitor_label(m))
         g.addWidget(self.output_monitor_combo)
-        note = QtWidgets.QLabel("การเปลี่ยนค่าจะมีผลตอนกดเริ่มแปลครั้งถัดไป")
+        g.addWidget(self._section("FPS ของภาพเกม (โหมด B)"))
+        self.fps_combo = QtWidgets.QComboBox()
+        current_fps = int(self.cfg.get("display", {}).get("mirror_fps", 60))
+        for fps in sorted({*_FPS_CHOICES, current_fps}):
+            self.fps_combo.addItem(f"{fps} FPS", userData=fps)
+        self.fps_combo.setCurrentIndex(self.fps_combo.findData(current_fps))
+        self.fps_combo.currentIndexChanged.connect(self._on_fps_changed)
+        g.addWidget(self.fps_combo)
+        note = QtWidgets.QLabel("จอ/โหมดมีผลตอนกดเริ่มแปลครั้งถัดไป ส่วน FPS มีผลทันที")
         note.setObjectName("hint")
         g.addWidget(note)
         g.addStretch(1)
@@ -317,7 +328,7 @@ class MainWindow(QtWidgets.QWidget):
     def _add_feed(self, frame: FrameResult) -> None:
         for tb in frame.blocks:
             src, thai = tb.block.text, tb.thai
-            if not src or not thai:
+            if not src or not thai or thai == src:  # pending or untranslatable
                 continue
             item = self._feed_items.get(src)
             is_new = item is None
@@ -357,6 +368,14 @@ class MainWindow(QtWidgets.QWidget):
         visible = mode in ("B", "C")
         self.output_monitor_combo.setVisible(visible)
         self.output_section.setVisible(visible)
+
+    def _on_fps_changed(self) -> None:
+        fps = int(self.fps_combo.currentData())
+        # the running capture thread reads this dict every loop
+        self.cfg.setdefault("display", {})["mirror_fps"] = fps
+        if isinstance(self._output_window, MirrorWindow):
+            self._output_window.set_fps(fps)
+        save_user_setting("display.mirror_fps", fps, self.cfg.get("user_config_path", "config.user.json"))
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().showEvent(event)
@@ -437,13 +456,19 @@ class MainWindow(QtWidgets.QWidget):
             )
             self._output_window.show()
         elif mode == "B":
-            mirror = MirrorWindow(output_monitor, mirror_fps=mirror_fps)
+            mirror = MirrorWindow(
+                output_monitor, mirror_fps=mirror_fps,
+                font_name=self.cfg.get("overlay", {}).get("font", "Leelawadee UI"),
+                min_font_px=int(self.cfg.get("overlay", {}).get("min_font_px", 11)),
+            )
             self._output_window = mirror
             mirror.show()
         else:  # C
             self._output_window = PanelWindow()
             self._output_window.show()
 
+        # heartbeats left from a previous run would read as a stall
+        self._watchdog.reset()
         self._pipeline = Pipeline(
             cfg=self.cfg,
             on_frame=lambda f: self._bridge.frame_ready.emit(f),
@@ -574,9 +599,13 @@ class MainWindow(QtWidgets.QWidget):
         # loop down; decoupling the render rate achieves that).
 
     def _on_status_main_thread(self, status: StatusUpdate) -> None:
-        self.status_label.setText(
-            f"OCR {status.ocr_ms:.0f} ms · {status.block_count} ข้อความ · ชั้น {status.active_tier}"
+        text = (
+            f"OCR {status.ocr_ms:.0f} ms · แปล {status.translate_ms:.0f} ms · "
+            f"{status.block_count} ข้อความ · {status.active_tier}"
         )
+        if isinstance(self._output_window, MirrorWindow) and self._output_window.measured_fps:
+            text += f" · ภาพ {self._output_window.measured_fps:.0f} FPS"
+        self.status_label.setText(text)
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt override
         if self.tray is not None and not self._force_quit:

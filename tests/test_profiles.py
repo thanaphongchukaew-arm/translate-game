@@ -18,13 +18,13 @@ def test_select_profile_falls_back_to_generic():
 
 
 def test_select_profile_matches_process_name():
-    p5x = Profile(
-        id="p5x", display_name="P5X", match_process="P5X|PhantomX", match_window_title=None,
+    mygame = Profile(
+        id="mygame", display_name="MyGame", match_process="MyGame|MyGame", match_window_title=None,
         risk_level="medium", source_lang="en", regions=(), glossary_path=None,
         capture_target_type="auto", display_mode_default="auto", notes="",
     )
-    profiles = {"generic": GENERIC_PROFILE, "p5x": p5x}
-    assert select_profile(profiles, "PhantomX.exe", "") == "p5x"
+    profiles = {"generic": GENERIC_PROFILE, "mygame": mygame}
+    assert select_profile(profiles, "MyGame.exe", "") == "mygame"
     assert select_profile(profiles, "chrome.exe", "") == "generic"
 
 
@@ -70,14 +70,14 @@ def test_parse_profile_skips_invalid_region_but_keeps_profile():
 
 def test_save_and_load_profile_round_trip(tmp_path):
     profile = Profile(
-        id="p5x", display_name="P5X", match_process="P5X.exe", match_window_title=None,
+        id="mygame", display_name="MyGame", match_process="MyGame.exe", match_window_title=None,
         risk_level="medium", source_lang="en",
         regions=(Region(name="dialogue_box", rect=(0.05, 0.7, 0.95, 0.95), preset="dialogue"),),
-        glossary_path="glossary.p5x.json", capture_target_type="auto",
+        glossary_path="glossary.mygame.json", capture_target_type="auto",
         display_mode_default="auto", notes="test",
     )
     save_profile(profile, profile_dir=tmp_path)
-    reloaded = load_profile(tmp_path / "p5x.json")
+    reloaded = load_profile(tmp_path / "mygame.json")
     assert reloaded == profile
 
 
@@ -96,8 +96,8 @@ def test_load_all_profiles_always_includes_generic(tmp_path):
     assert "generic" in profiles
 
 
-def test_load_all_profiles_reads_real_p5x_profile_from_disk():
-    profiles = load_all_profiles(profile_dir="profiles")
-    assert "p5x" in profiles
-    assert profiles["p5x"].risk_level == "medium"
-    assert len(profiles["p5x"].regions) >= 1
+def test_load_all_profiles_reads_the_shipped_game_profile_from_disk():
+    profiles = load_all_profiles("profiles")
+    assert "generic" in profiles
+    assert profiles["rec"].risk_level == "low"
+    assert profiles["rec"].overlay_font

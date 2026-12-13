@@ -3,7 +3,7 @@ which per-language OCR recognition models are actually downloaded on this
 machine (spec section 3G). Target language is always Thai in this project.
 
 Only English/Latin is downloaded/used by default (spec: "ดาวน์โหลดเฉพาะ
-ภาษาที่ผู้ใช้เลือก") — the user's only test game (P5X) is English-only, so
+ภาษาที่ผู้ใช้เลือก") — the user's games are English-only, so
 ja/ko/zh model download + bake-off is deferred until a user actually
 selects one of those languages. Detection logic works today for all of
 them; only the *model* is missing.

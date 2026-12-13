@@ -4,6 +4,8 @@
 # ONLY for this script; the app itself never downloads anything at runtime
 # (HF_HUB_OFFLINE=1 / TRANSFORMERS_OFFLINE=1 are set by scripts/run.ps1).
 $ErrorActionPreference = "Stop"
+# the progress bar makes multi-GB downloads many times slower
+$ProgressPreference = "SilentlyContinue"
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
 
@@ -32,7 +34,13 @@ foreach ($entry in $manifest.models) {
     $destDir = Split-Path -Parent $destPath
     if (-not (Test-Path $destDir)) { New-Item -ItemType Directory -Force -Path $destDir | Out-Null }
 
-    if (Test-Path $destPath) {
+    if ($entry.installed_marker -and (Test-Path $entry.installed_marker)) {
+        Write-Host "ข้าม (ติดตั้งแล้ว): $($entry.installed_marker)"
+        $skipped++
+        continue
+    }
+
+    if ((Test-Path $destPath) -and -not $entry.extract_to) {
         $existingHash = Get-Sha256Upper $destPath
         if ($existingHash -eq $entry.sha256.ToUpper()) {
             Write-Host "ข้าม (มีอยู่แล้ว, hash ตรง): $($entry.file)"
@@ -61,6 +69,11 @@ foreach ($entry in $manifest.models) {
         continue
     }
     Write-Host "ดาวน์โหลดสำเร็จและตรวจ hash ผ่าน: $($entry.file)" -ForegroundColor Green
+    if ($entry.extract_to) {
+        Expand-Archive -Path $destPath -DestinationPath $entry.extract_to -Force
+        Remove-Item $destPath -Force
+        Write-Host "แตกไฟล์ไปที่ $($entry.extract_to)" -ForegroundColor Green
+    }
     $downloaded++
 }
 

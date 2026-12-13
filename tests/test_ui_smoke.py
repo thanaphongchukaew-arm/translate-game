@@ -88,7 +88,7 @@ def test_fit_font_and_rect_caches_by_block_id_and_text(qapp):
 
     # same id, DIFFERENT text -> cache must be invalidated / recomputed
     result3 = fit_font_and_rect(cache, 1, "สวัสดีครับทุกคน", base_rect, "Arial", 11)
-    assert cache[1][0] == "สวัสดีครับทุกคน"
+    assert cache[1][0][0] == "สวัสดีครับทุกคน"
 
 
 def test_overlay_window_constructs_and_shows(qapp):
@@ -198,8 +198,8 @@ def test_open_region_editor_uses_generic_profile_when_pipeline_not_running(qapp,
     # _open_region_editor's no-pipeline-running fallback calls the REAL
     # _default_profile_selector, which reads the actual foreground window
     # via platform_win.get_foreground_window_info() and matches it against
-    # every profile in profiles/ -- including the real p5x.json, whose
-    # match_window_title regex ("Persona 5.*Phantom X|P5X") is short
+    # every profile in profiles/ -- including the shipped rec.json, whose
+    # match_window_title regex ("^REC$") is short
     # enough that it can coincidentally match whatever window happens to
     # be focused on the machine running this test. Mock it so the test is
     # deterministic regardless of what's on screen.

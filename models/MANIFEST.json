@@ -2,13 +2,44 @@
   "schema_version": 1,
   "models": [
     {
-      "file": "ocr/en/en_PP-OCRv3_rec_infer.onnx",
-      "sha256": "EF7ABD8BD3629AE57EA2C28B425C1BD258A871B93FD2FE7C433946ADE9B5D9EA",
-      "source_url": "https://huggingface.co/SWHL/RapidOCR/resolve/main/PP-OCRv3/en_PP-OCRv3_rec_infer.onnx",
-      "source_project": "PaddleOCR / RapidOCR (SWHL)",
-      "license": "Apache-2.0 (PaddleOCR models)",
-      "purpose": "English text recognition (rec) — replaces the bundled 'ch' (Chinese) rec model, which drops spaces between English words on multi-word sentences. Used with the bundled ch_PP-OCRv4_det_infer.onnx detector (script-agnostic, unaffected).",
-      "downloaded": "2026-09-30"
+      "file": "ocr/v6/PP-OCRv6_rec_medium.onnx",
+      "sha256": "EEF444829DBBE18D7FEA59A3F6EB75647518D2B3A9568D27C92E42940204894B",
+      "source_url": "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/master/onnx/PP-OCRv6/rec/PP-OCRv6_rec_medium.onnx",
+      "source_project": "PaddleOCR PP-OCRv6 (ONNX export by RapidAI/RapidOCR)",
+      "license": "Apache-2.0",
+      "purpose": "Text recognition; reads pixel and visual-novel fonts far better than the previous en PP-OCRv3 model",
+      "downloaded": "2026-12-13"
+    },
+    {
+      "file": "llm/typhoon-translate1.5-4b-q4_k_m.gguf",
+      "sha256": "11AB2464F4D2412E9018811DC93F8BFA12A17FC81BB40992E164B36F5D287177",
+      "source_url": "https://huggingface.co/typhoon-ai/typhoon-translate1.5-4b-gguf/resolve/main/typhoon-translate1.5-4b-q4_k_m.gguf",
+      "source_project": "Typhoon-Translate 1.5 4B (SCB 10X), based on Gemma 3",
+      "license": "Gemma Terms of Use",
+      "purpose": "Main English->Thai translator",
+      "downloaded": "2026-12-13"
+    },
+    {
+      "file": "downloads/llama-b13171-bin-win-cuda-12.4-x64.zip",
+      "sha256": "EEB76673D161F9711ECCC069628D922ED2E21447F9204908A8B51C48BF07207B",
+      "source_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13171/llama-b13171-bin-win-cuda-12.4-x64.zip",
+      "source_project": "ggml-org/llama.cpp release b13171",
+      "license": "MIT (llama.cpp); NVIDIA CUDA runtime DLLs under the CUDA EULA",
+      "purpose": "llama-server with CUDA, unzipped into runtime/llama",
+      "extract_to": "runtime/llama",
+      "installed_marker": "runtime/llama/llama-server.exe",
+      "downloaded": "2026-12-13"
+    },
+    {
+      "file": "downloads/cudart-llama-bin-win-cuda-12.4-x64.zip",
+      "sha256": "8C79A9B226DE4B3CACFD1F83D24F962D0773BE79F1E7B75C6AF4DED7E32AE1D6",
+      "source_url": "https://github.com/ggml-org/llama.cpp/releases/download/b13171/cudart-llama-bin-win-cuda-12.4-x64.zip",
+      "source_project": "ggml-org/llama.cpp release b13171",
+      "license": "MIT (llama.cpp); NVIDIA CUDA runtime DLLs under the CUDA EULA",
+      "purpose": "llama-server with CUDA, unzipped into runtime/llama",
+      "extract_to": "runtime/llama",
+      "installed_marker": "runtime/llama/cudart64_12.dll",
+      "downloaded": "2026-12-13"
     },
     {
       "file": "fast/nllb200-600m-int8/model.bin",

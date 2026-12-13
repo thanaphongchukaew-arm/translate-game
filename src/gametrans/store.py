@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from gametrans.translate_llm import rules_id
+
 logger = logging.getLogger("gametrans.store")
 
 SCHEMA_VERSION = 1
@@ -88,13 +90,27 @@ class Store:
             cache_data = _load_json_with_backup(self.cache_path)
             self._cache = OrderedDict()
             if cache_data:
+                # machine output made under other prompt rules is redone
+                stale = cache_data.get("rules") != rules_id()
                 for text, item in cache_data.get("entries", {}).items():
+                    if stale and int(item.get("tier", 0)) > 0:
+                        continue
+                    # a "translation" equal to its English source is a failed
+                    # attempt an older version cached: retry it
+                    if item.get("thai", "") == text and any(c.isalpha() for c in text):
+                        continue
                     self._cache[text] = Entry(
                         text=text,
                         thai=item.get("thai", ""),
                         tier=int(item.get("tier", 0)),
                         final=bool(item.get("final", True)),
                     )
+
+    def load_glossary(self) -> None:
+        """Load only the glossary (for the translator's prompt rules)."""
+        with self._lock:
+            gl = _load_json_with_backup(self.glossary_path)
+            self._glossary = dict(gl.get("entries", {})) if gl else {}
 
     def save(self) -> None:
         """Persist overrides, glossary and cache. Only `final` entries are
@@ -113,10 +129,10 @@ class Store:
                 text: {"thai": e.thai, "tier": e.tier, "final": True}
                 for text, e in self._cache.items()
                 if e.final
-            }
+            }  # failed attempts are stored non-final, so never persisted
             _atomic_write_json(
                 self.cache_path,
-                {"schema_version": SCHEMA_VERSION, "entries": final_entries},
+                {"schema_version": SCHEMA_VERSION, "rules": rules_id(), "entries": final_entries},
             )
 
     # ------------------------------------------------------------ lookup

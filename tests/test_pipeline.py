@@ -203,16 +203,14 @@ def test_bad_translation_falls_back_to_original_text_and_stops_retrying(store):
     )
     pipe.start(_monitor())
     try:
-        assert _wait_until(lambda: any(f.blocks and f.blocks[0].final for f in frames))
+        assert _wait_until(lambda: store.lookup("Hello") is not None)
         time.sleep(0.1)
     finally:
         pipe.stop()
 
-    final_blocks = [f for f in frames if f.blocks and f.blocks[0].final]
-    assert final_blocks[-1].blocks[0].thai == "Hello"  # fell back to original, not junk
-
+    assert frames[-1].blocks[0].thai == "Hello"  # fell back to original, not junk
     entry = store.lookup("Hello")
-    assert entry.final is True and entry.thai == "Hello"
+    assert entry.thai == "Hello" and entry.final is False  # never persisted
 
 
 def test_pure_number_text_skips_translation_entirely(store):

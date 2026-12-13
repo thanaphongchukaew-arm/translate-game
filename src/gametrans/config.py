@@ -25,12 +25,20 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "min_score": 0.6,
         "min_box_h": 8,
         "max_blocks": 60,
-        "upscale_small_text": True,
-        "stylized_pass": True,
-        "stylized_cooldown_s": 1.0,
-        "rec_model_path": "models/ocr/en/en_PP-OCRv3_rec_infer.onnx",
+        "det_side": 1280,
+        "rec_model_path": "models/ocr/v6/PP-OCRv6_rec_medium.onnx",
     },
-    "layout": {"hold_cycles": 2, "stable_cycles_for_refine": 2, "stable_ms_for_refine": 500, "context_lines": 3},
+    "layout": {
+        "hold_cycles": 2, "stable_cycles_for_refine": 2, "stable_ms_for_refine": 500, "context_lines": 3,
+        "settle_punct_ms": 80, "settle_ms": 250,
+    },
+    "llm": {
+        "enabled": True,
+        "server_path": "runtime/llama/llama-server.exe",
+        "model_path": "models/llm/typhoon-translate1.5-4b-q4_k_m.gguf",
+        "port": 8089,
+        "parallel": 4,
+    },
     "fast": {"model_dir": "models/fast/nllb200-600m-int8", "beam_size": 1, "max_batch": 16, "device": "auto", "intra_threads": 0},
     "refine": {
         "enabled": "auto",
@@ -44,7 +52,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "text": {"keep_names": True, "glossary_path": "glossary.json", "overrides_path": "overrides.json"},
     "overlay": {"font": "Leelawadee UI", "min_font_px": 11, "bg_rgba": [12, 12, 18, 225], "fg_rgb": [255, 255, 255]},
     "display": {"mode": "auto", "output_monitor": "auto", "mirror_fps": 60, "visible_to_stream": False},
-    "regions": {"profile_dir": "profiles", "active_profile": "auto", "preset": "auto", "auto_discover_interval_s": 1.0, "profile_select_delay_s": 2.5},
+    "regions": {"profile_dir": "profiles", "active_profile": "auto", "preset": "auto", "auto_discover_interval_s": 1.0, "profile_select_delay_s": 0},
     "watchdog": {"stall_seconds": 10, "max_restarts_per_min": 6},
     "language": {"source": "auto", "target": "th", "cjk_pivot_via_english": "auto"},
     "resources": {"low_priority": False, "adaptive_throttle": False, "gpu_for_game_first": False},
@@ -60,7 +68,11 @@ _RANGES: dict[str, tuple[float, float]] = {
     "ocr.min_score": (0.0, 1.0),
     "ocr.min_box_h": (1, 200),
     "ocr.max_blocks": (1, 500),
-    "ocr.stylized_cooldown_s": (0, 60),
+    "ocr.det_side": (320, 4096),
+    "layout.settle_punct_ms": (0, 5000),
+    "layout.settle_ms": (0, 5000),
+    "llm.port": (1, 65535),
+    "llm.parallel": (1, 16),
     "layout.hold_cycles": (0, 50),
     "layout.stable_cycles_for_refine": (0, 50),
     "layout.stable_ms_for_refine": (0, 60000),
@@ -211,3 +223,22 @@ def load_config(
             user = {}
 
     return merge_config(default, user)
+
+
+def save_user_setting(dotted: str, value: Any, user_path: str | Path = "config.user.json") -> None:
+    """Persist one setting into config.user.json, keeping the rest. A file
+    that can't be parsed is left alone rather than overwritten."""
+    path = Path(user_path)
+    data: dict[str, Any] = {}
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("config: not saving %s, cannot read %s (%s)", dotted, path, exc)
+            return
+    node = data
+    *parents, leaf = dotted.split(".")
+    for part in parents:
+        node = node.setdefault(part, {})
+    node[leaf] = value
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")

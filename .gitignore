@@ -22,5 +22,12 @@ models/*
 !models/.gitkeep
 
 # game screenshots may be copyrighted — never committed
-tests/fixtures/p5x/*
-!tests/fixtures/p5x/.gitkeep
+runtime/
+models/llm/
+models/ocr/
+tests/fixtures/rec/*.png
+tests/fixtures/rec/truth.json
+
+# packaged .exe (scripts/build_exe.ps1)
+build/
+dist/

@@ -47,6 +47,6 @@ def test_english_ocr_model_is_available():
 
 
 def test_japanese_ocr_model_not_yet_downloaded():
-    # Honest about current state: only English is downloaded (P5X is
+    # Honest about current state: only English is downloaded (the user's games are
     # English-only); ja/ko/zh model download is deferred, see lang.py.
     assert is_ocr_model_available("ja") is False

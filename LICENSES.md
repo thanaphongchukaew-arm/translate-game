@@ -1,6 +1,6 @@
 # LICENSES.md — โมเดลและไลบรารีทั้งหมดที่ใช้ + ข้อจำกัด
 
-อัปเดตล่าสุด: 2026-09-30 (เฟส 3)
+อัปเดตล่าสุด: 2026-12-13
 
 ## โมเดล
 
@@ -9,14 +9,12 @@
 - **ใบอนุญาต**: Apache-2.0
 - **การใช้งาน**: ตรวจกล่องข้อความ (script-agnostic ใช้ได้กับทุกภาษา)
 
-### 2. OCR ตัวอ่านข้อความภาษาอังกฤษ (recognizer) — `en_PP-OCRv3_rec_infer.onnx`
-- **มาจาก**: https://huggingface.co/SWHL/RapidOCR (PP-OCRv3/en_PP-OCRv3_rec_infer.onnx)
-- **ต้นทางจริง**: PaddleOCR (PaddlePaddle) — SWHL/RapidOCR เป็นที่เก็บไฟล์ ONNX ที่แปลงมาจากโมเดลทางการ
+### 2. OCR ตัวอ่านข้อความ (recognizer) — `PP-OCRv6_rec_medium.onnx`
+- **มาจาก**: PaddleOCR PP-OCRv6 (ไฟล์ ONNX จาก `RapidAI/RapidOCR` บน ModelScope)
 - **ใบอนุญาต**: Apache-2.0
-- **การใช้งาน**: อ่านข้อความภาษาอังกฤษ (แทนที่ตัว `ch` ที่แถมมาเพราะตัดช่องว่างคำอังกฤษทิ้ง — ดู DECISIONS.md เฟส 2)
-- **บันทึกใน**: `models/MANIFEST.json`, sha256 ตรวจแล้ว
+- **บันทึกใน**: `models/MANIFEST.json`
 
-### 3. ชั้น 1 (แปลเร็ว) — NLLB-200-distilled-600M แปลงเป็น CTranslate2 int8
+### 3. ตัวแปลสำรอง — NLLB-200-distilled-600M แปลงเป็น CTranslate2 int8
 - **โมเดลต้นทาง**: `facebook/nllb-200-distilled-600M` (Meta AI)
 - **ใบอนุญาต**: **CC-BY-NC-4.0 (ห้ามใช้เชิงพาณิชย์)** — เหมาะกับการใช้งานส่วนตัวเท่านั้นตามที่โปรเจกต์นี้ออกแบบไว้ **ห้ามแจกจ่าย/ให้บริการเชิงพาณิชย์โดยใช้โมเดลนี้**
 - **ไฟล์ที่ใช้จริง (แปลง int8 แล้ว)**: มาจาก `mijuanlo/nllb-200-distilled-600M-ct2-int8` บน Hugging Face (แปลงโดยบุคคลที่สามด้วย `ct2-transformers-converter --quantization int8` จากโมเดลทางการ — README ของ repo ระบุที่มาและใบอนุญาตตรงกับต้นฉบับ)
@@ -24,8 +22,16 @@
 - **เหตุผลที่เลือกไฟล์แปลงแล้วแทนแปลงเอง**: การแปลงเองต้องติดตั้ง `transformers` + `torch` (หลาย GB) ซึ่งเป็น build-time dependency ที่ใหญ่เกินความจำเป็นเมื่อเทียบกับการใช้ไฟล์ที่แปลงแล้วและตรวจ sha256 ได้
 - **บันทึกใน**: `models/MANIFEST.json`, sha256 ตรวจแล้วทุกไฟล์
 
-### 4. ชั้น 2 (LLM ปรับคำแปล)
-**ยังไม่ได้เลือก/ดาวน์โหลด** — ตามหัวข้อ 3 ของสเปก ชั้น 2 เป็นทางเลือก จะตัดสินใจตอนเฟส 4 (ดู DECISIONS.md)
+### 4. ตัวแปลหลัก — Typhoon-Translate 1.5 4B (GGUF Q4_K_M)
+- **มาจาก**: `typhoon-ai/typhoon-translate1.5-4b-gguf` บน Hugging Face (SCB 10X, ฐานจาก Gemma 3)
+- **ใบอนุญาต**: Gemma Terms of Use (มีนโยบายการใช้งานที่ห้าม ดูที่ https://ai.google.dev/gemma/terms ก่อนแจกจ่ายหรือใช้นอกเครื่องตัวเอง)
+
+### 5. llama.cpp (llama-server, build b13171 CUDA 12.4)
+- **ใบอนุญาต**: MIT; ไฟล์ DLL ของ CUDA อยู่ภายใต้ NVIDIA CUDA EULA
+
+### 6. รายการคำอังกฤษ — `src/gametrans/data/en_freq.txt`
+- **มาจาก**: SymSpell `frequency_dictionary_en_82_765.txt` (wolfgarbe/SymSpell)
+- **ใบอนุญาต**: MIT
 
 ## ไลบรารี (requirements.lock)
 

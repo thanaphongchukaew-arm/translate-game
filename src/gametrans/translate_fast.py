@@ -49,7 +49,10 @@ def _ensure_cuda_dlls_on_path() -> None:
     global _cuda_dll_path_added
     if _cuda_dll_path_added or sys.platform != "win32":
         return
-    site_packages = Path(sys.executable).resolve().parent.parent / "Lib" / "site-packages"
+    if getattr(sys, "frozen", False):  # packaged .exe: DLLs are bundled with the modules
+        site_packages = Path(sys._MEIPASS)  # noqa: SLF001
+    else:
+        site_packages = Path(sys.executable).resolve().parent.parent / "Lib" / "site-packages"
     extra_dirs = [site_packages / "nvidia" / pkg / "bin" for pkg in ("cublas", "cudnn")]
     existing = [str(d) for d in extra_dirs if d.is_dir()]
     if existing:

@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "id": "rec",
+  "display_name": "REC (visual novel)",
+  "match": {
+    "window_title": "^REC$"
+  },
+  "risk_level": "low",
+  "source_lang": "en",
+  "regions": [],
+  "capture_target": {
+    "type": "auto"
+  },
+  "display_mode_default": "auto",
+  "notes": "เกม visual novel ฟอนต์พิกเซล สแกนทั้งจอ (ไม่มี region) overrides ใช้กับป้าย UI สั้นๆ ที่โมเดลแปลแบบไม่มีบริบทแล้วเพี้ยน",
+  "overrides": {
+    "UPGRADES": "อัปเกรด",
+    "4 SETTINGS": "ตั้งค่า",
+    "ITEMS": "ไอเทม",
+    "SELECT:": "เลือก:",
+    "SEARCH:": "ค้นหา:",
+    "TYPE...": "พิมพ์...",
+    "CATEGORY:": "หมวดหมู่:",
+    "ALL TYPES": "ทุกประเภท",
+    "REQUIREMENTS MET": "ครบเงื่อนไข",
+    "SHOW PURCHASED": "แสดงที่ซื้อแล้ว",
+    "PURCHASE": "ซื้อ",
+    "SETTINGS": "ตั้งค่า",
+    "CREDITS": "เครดิต",
+    "PAGE": "หน้าเพจ",
+    "CAM": "กล้อง",
+    "MAIL": "จดหมาย",
+    "SHOP": "ร้านค้า",
+    "YES": "ใช่",
+    "NO": "ไม่",
+    "BUY?": "ซื้อไหม?",
+    "IN TRANSIT:": "กำลังจัดส่ง:",
+    "COST:": "ราคา:",
+    "AUTO-SKIP": "ข้ามอัตโนมัติ",
+    "PITY SPEECH": "คำพูดเรียกความสงสาร",
+    "DISARMING PRESENCE": "เสน่ห์ทำให้ตายใจ",
+    "INNOCENT FACADE": "หน้ากากใสซื่อ",
+    "COMFY SHEETS": "ผ้าปูที่นอนนุ่มสบาย",
+    "SALESMAN": "นักขาย",
+    "CUM GUM": "หมากฝรั่งน้ำกาม",
+    "NUMBING CHAPSTICK": "ลิปมันยาชา",
+    "EXPLAIN YOURSELF": "อธิบายมา",
+    "DON'T": "ไม่อธิบาย",
+    "A SETTINGS": "ตั้งค่า",
+    "AUTO-SKI": "ข้ามอัตโนมัติ",
+    "PRICKLY HERB": "สมุนไพรหนาม",
+    "STABILIZER": "ยาคงสภาพ"
+  },
+  "skip_patterns": [
+    "^ALIBOOBA\\.COM$",
+    "^PEEPTUBE\\.CAM$",
+    "^(MON|TUE|WED|THU|FRI|SAT|SUN)\\.?\\s*\\d*$",
+    "^[FP]LACE(\\s*HOL)?(\\s*DER)?$",
+    "^(HOL|DER)$",
+    "^AUTO-?$",
+    "^[\\W\\d_]*\\w?[\\W\\d_]*$"
+  ],
+  "ocr_fixes": {
+    "CREDITS: OC": "CREDITS: 0C"
+  },
+  "overlay_font": "Leelawadee UI"
+}

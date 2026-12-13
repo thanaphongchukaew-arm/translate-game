@@ -5,100 +5,87 @@ decoupled from the OCR loop's rate and can never slow it down.
 """
 from __future__ import annotations
 
+import time
+
 from PySide6 import QtCore, QtGui, QtWidgets
 
-from gametrans.overlay import TITLE_BLOCK_FRAC, TITLE_PAD_FRAC, fit_font_and_rect
+from gametrans.overlay import draw_translation
 from gametrans.pipeline import FrameResult, Pipeline
 from gametrans.platform_win import MonitorInfo, exclude_from_capture
 
 
-def _median_fill_color(frame, x1: int, y1: int, x2: int, y2: int) -> tuple[int, int, int]:
-    """Median color of a ring of pixels just outside the text box -- used
-    to paint over the original text less jarringly than a flat black box
-    (spec section 3A mode B detail)."""
-    import numpy as np
-
-    h, w = frame.shape[0], frame.shape[1]
-    pad = max(3, (y2 - y1) // 4)
-    rx1, ry1 = max(0, x1 - pad), max(0, y1 - pad)
-    rx2, ry2 = min(w, x2 + pad), min(h, y2 + pad)
-    if rx2 <= rx1 or ry2 <= ry1:
-        return (12, 12, 18)
-    ring = frame[ry1:ry2, rx1:rx2].reshape(-1, frame.shape[2])
-    median = np.median(ring, axis=0)
-    b, g, r = int(median[0]), int(median[1]), int(median[2])
-    return (r, g, b)  # QColor wants RGB
-
-
-def _frame_to_qimage(frame) -> QtGui.QImage:
+def _frame_to_qimage(frame, copy: bool = True) -> QtGui.QImage:
     h, w, ch = frame.shape
-    bytes_per_line = ch * w
     # frame is BGR (from capture.py); QImage.Format_BGR888 matches directly.
-    return QtGui.QImage(frame.data, w, h, bytes_per_line, QtGui.QImage.Format_BGR888).copy()
+    image = QtGui.QImage(frame.data, w, h, ch * w, QtGui.QImage.Format_BGR888)
+    return image.copy() if copy else image
 
 
 class MirrorWindow(QtWidgets.QWidget):
-    """Mode B: full copy of the captured game frame with original text
-    painted over and replaced by the Thai translation, on a second
-    monitor. Never the capture target itself (caller picks a different
-    monitor than the one being captured -- see ui_main.py). Deliberately
-    NOT excluded from screen capture: it lives on a different monitor than
-    the capture target (no feedback loop), so the user can screenshot or
-    screen-share/stream this window."""
+    """Mode B: the captured game frame with the Thai translation drawn over
+    the original text, on a second monitor. Never the capture target itself
+    (ui_main.py picks a different monitor). Deliberately NOT excluded from
+    screen capture, so it can be screenshotted or streamed."""
 
-    def __init__(self, output_monitor: MonitorInfo, mirror_fps: int = 60) -> None:
+    def __init__(self, output_monitor: MonitorInfo, mirror_fps: int = 60, font_name: str = "Leelawadee UI",
+                 min_font_px: int = 11) -> None:
         super().__init__()
         self._output_monitor = output_monitor
         self._pipeline: Pipeline | None = None
-        # Background image and text blocks are pulled independently and
-        # can be from different moments: the raw frame updates every timer
-        # tick at full capture speed (dxcam grabs cost ~0.1ms), while
-        # blocks only update whenever the OCR+translate pipeline finishes
-        # its next cycle (hundreds of ms for a full-screen scan). A real
-        # user asked for the mirror to run at "30fps+"; tying its redraw
-        # to FrameResult (the old behavior) meant it only ever visually
-        # updated at OCR's pace no matter how fast this timer ticked.
-        # Overlaying slightly-stale text on a fresh background is the
-        # trade-off -- acceptable since a game dialogue box is static
-        # while shown, unlike the background scene/animation behind it.
+        # The raw frame (fast, every capture) and the text blocks (at OCR's
+        # pace) are pulled separately, so the picture stays fluid while the
+        # translation catches up.
         self._latest_raw = None
         self._latest_blocks: tuple = ()
-        self._latest_font = ""
+        self._default_font = font_name
+        self._min_font_px = min_font_px
+        self._latest_font = font_name
+        self._fit_cache: dict = {}
+        self._paint_count = 0
+        self._fps_since = time.monotonic()
+        self.measured_fps = 0.0
 
         self.setWindowTitle("Game Translator - Output")
         self.setGeometry(output_monitor.left, output_monitor.top, output_monitor.width, output_monitor.height)
+        # we fill every pixel ourselves: skip Qt's background erase
+        self.setAttribute(QtCore.Qt.WA_OpaquePaintEvent)
 
         self._timer = QtCore.QTimer(self)
+        # the default coarse timer has ~16ms jitter, which caps out near 40fps
+        self._timer.setTimerType(QtCore.Qt.PreciseTimer)
         self._timer.timeout.connect(self._pull_and_repaint)
-        interval_ms = max(1, int(1000 / max(mirror_fps, 1)))
-        self._timer.start(interval_ms)
+        self.set_fps(mirror_fps)
 
-        self._fit_cache: dict[int, tuple[str, int, QtCore.QRectF]] = {}
+    def set_fps(self, fps: int) -> None:
+        self._timer.start(max(1, round(1000 / max(fps, 1))))
 
     def attach_pipeline(self, pipeline: Pipeline) -> None:
         self._pipeline = pipeline
 
     def _pull_and_repaint(self) -> None:
+        now = time.monotonic()
+        if now - self._fps_since >= 1.0:
+            self.measured_fps = self._paint_count / (now - self._fps_since)
+            self._paint_count, self._fps_since = 0, now
         if self._pipeline is None:
             return
+        changed = False
         raw = self._pipeline.snapshot_raw_frame()
-        if raw is not None:
+        if raw is not None and raw is not self._latest_raw:
             self._latest_raw = raw
-        frame_result = self._pipeline.snapshot()
-        if frame_result is not None:
-            self._latest_blocks = frame_result.blocks
-            font = frame_result.font or "Leelawadee UI"
-            if font != self._latest_font:
-                self._latest_font = font
-                self._fit_cache.clear()
-        if self._latest_raw is not None:
+            changed = True
+        result = self._pipeline.snapshot()
+        if result is not None and result.blocks is not self._latest_blocks:
+            self._latest_blocks = result.blocks
+            self._latest_font = result.font or self._default_font
+            changed = True
+        # a still game screen costs nothing
+        if changed:
             self.update()
 
     def paintEvent(self, event: QtGui.QPaintEvent) -> None:  # noqa: N802 - Qt override
         raw = self._latest_raw
-        blocks = self._latest_blocks
         painter = QtGui.QPainter(self)
-        painter.setRenderHint(QtGui.QPainter.Antialiasing)
         try:
             if raw is None:
                 painter.fillRect(self.rect(), QtGui.QColor(10, 10, 14))
@@ -106,53 +93,27 @@ class MirrorWindow(QtWidgets.QWidget):
                 painter.drawText(self.rect(), QtCore.Qt.AlignCenter, "รอภาพจากเกม...")
                 return
 
-            capture_height, capture_width = raw.shape[0], raw.shape[1]
-            img_array = raw.copy()
-            for tb in blocks:
-                b = tb.block
-                x1, y1, x2, y2 = int(b.x1), int(b.y1), int(b.x2), int(b.y2)
-                x1, y1 = max(0, x1), max(0, y1)
-                x2, y2 = min(capture_width, x2), min(capture_height, y2)
-                if x2 <= x1 or y2 <= y1:
-                    continue
-                if (y2 - y1) > TITLE_BLOCK_FRAC * capture_height:
-                    # tall merged title card: the surrounding ring is busy
-                    # artwork, a median of it paints a muddy block
-                    color = (14, 14, 20)
-                    # the title graphic (tilted outline, shadow) extends past
-                    # the OCR box; pad so no sliver of it peeks out
-                    pad = int(TITLE_PAD_FRAC * (y2 - y1))
-                    x1, y1 = max(0, x1 - pad), max(0, y1 - pad)
-                    x2, y2 = min(capture_width, x2 + pad), min(capture_height, y2 + pad)
-                else:
-                    color = _median_fill_color(raw, x1, y1, x2, y2)
-                img_array[y1:y2, x1:x2] = (color[2], color[1], color[0])  # back to BGR for the array
+            self._paint_count += 1
+            height, width = raw.shape[0], raw.shape[1]
+            scale = min(self.width() / max(width, 1), self.height() / max(height, 1))
+            target = QtCore.QRectF(
+                (self.width() - width * scale) / 2, (self.height() - height * scale) / 2,
+                width * scale, height * scale,
+            )
+            if target.width() < self.width() or target.height() < self.height():
+                painter.fillRect(self.rect(), QtGui.QColor(0, 0, 0))
+            # no copy: `raw` is only read, and stays referenced while drawn.
+            # Nearest-neighbour scaling is both faster and crisp for pixel art.
+            painter.drawImage(target, _frame_to_qimage(raw, copy=False))
 
-            qimg = _frame_to_qimage(img_array)
-            scaled = qimg.scaled(self.size(), QtCore.Qt.KeepAspectRatio, QtCore.Qt.SmoothTransformation)
-            x_off = (self.width() - scaled.width()) // 2
-            y_off = (self.height() - scaled.height()) // 2
-            painter.fillRect(self.rect(), QtGui.QColor(0, 0, 0))
-            painter.drawImage(x_off, y_off, scaled)
-
-            font_name = self._latest_font or "Leelawadee UI"
-            sx = scaled.width() / max(capture_width, 1)
-            sy = scaled.height() / max(capture_height, 1)
-            for tb in blocks:
-                b = tb.block
-                base_rect = QtCore.QRectF(
-                    x_off + b.x1 * sx, y_off + b.y1 * sy,
-                    max((b.x2 - b.x1) * sx, 1.0), max((b.y2 - b.y1) * sy, 1.0),
+            painter.setRenderHint(QtGui.QPainter.Antialiasing)
+            for tb in self._latest_blocks:
+                if tb.block.x1 >= width or tb.block.y1 >= height:
+                    continue  # stale block from a different resolution
+                draw_translation(
+                    painter, self._fit_cache, tb, scale, scale, self._latest_font, self._min_font_px,
+                    target.x(), target.y(),
                 )
-                # Same fit-then-grow logic as OverlayWindow (mode A) --
-                # without it, Thai text longer than the original English
-                # silently gets clipped by Qt instead of shown in full.
-                font_px, rect = fit_font_and_rect(self._fit_cache, b.id, tb.thai, base_rect, font_name, 11)
-                font = QtGui.QFont(font_name)
-                font.setPixelSize(font_px)
-                painter.setFont(font)
-                painter.setPen(QtGui.QColor(255, 255, 255))
-                painter.drawText(rect, QtCore.Qt.AlignCenter | QtCore.Qt.TextWordWrap, tb.thai)
         finally:
             painter.end()
 

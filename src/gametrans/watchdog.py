@@ -47,6 +47,12 @@ class Watchdog:
         hasn't started yet in this exact instant)."""
         self.heartbeat(name, now)
 
+    def reset(self) -> None:
+        """Forget every component. Call when the pipeline is (re)started by
+        the user, so heartbeats from a previous run don't read as a stall."""
+        with self._lock:
+            self._components.clear()
+
     def is_stalled(self, name: str, now: float | None = None) -> bool:
         now = time.monotonic() if now is None else now
         with self._lock:

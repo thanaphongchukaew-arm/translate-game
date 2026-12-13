@@ -37,8 +37,46 @@ from typing import Callable
 
 from gametrans.lang import detect_source_language
 from gametrans.layout import OcrLine, merge_lines
-from gametrans.ocr_post import _WORDLIST  # reuse the common-word list to filter glossary noise
 from gametrans.regions import Region, rect_from_pixels
+
+# everyday words that are never worth a glossary entry
+_COMMON_WORDS = frozenset(
+    w.lower()
+    for w in """
+    a an the of to in on at by for with from into onto out over under
+    is are was were be been being do does did have has had will would
+    can could shall should may might must not no yes
+    i you he she it we they me him her us them my your his its our their
+    this that these those here there where when why how what who
+    game start options continue save load quit exit menu settings
+    inventory items item skill skills quest quests level levels
+    health mana stamina damage attack defense speed critical
+    hero heroes player players enemy enemies boss monster monsters
+    sword shield armor potion potions gold silver coin coins gem gems
+    key keys door doors chest chests map world village town city castle
+    forest cave mountain river lake sea ocean sky ground road path
+    traveler travelers wanderer merchant merchants guard guards king queen
+    lord lady prince princess knight knights wizard witch mage priest
+    story chapter chapters mission missions objective objectives
+    online offline connect connection lost reconnect reconnecting
+    party guild raid tonight anyone tomorrow today yesterday night day
+    phantom thief thieves arrived have new the
+    school life metaverse feature features characters character news support faq
+    morning evening afternoon time turns turn build research complete
+    granary iron working gold enough insufficient resources resource
+    summon summons rate pity daily quest stamina battle pass banner limited
+    tap skip auto log claim all hp mp xp exp
+    hello world welcome goodbye thanks thank please sorry excuse
+    remember forget remembers everything nothing something anything
+    shouldn wouldn couldn didn doesn isn aren wasn weren havent hasnt
+    come came coming go going went gone leave left arrive arrived
+    meet meeting met old new young small big large tiny huge
+    mill sunset sunrise dawn dusk moon sun star stars
+    tell told say said speak spoke talk talked whisper whispered
+    hear heard listen listened sound sounds voice voices
+    wait waited stop stopped continue continued
+    """.split()
+)
 
 _MIN_PRESENCE_FOR_STATIC = 0.5  # a slot present in >=50% of samples is "regular", not transient
 
@@ -195,7 +233,7 @@ def _extract_glossary_candidates(texts: list[str], min_occurrences: int = 2) -> 
     counts: Counter[str] = Counter()
     for text in texts:
         for word in _CAPITALIZED_WORD_RE.findall(text):
-            if word.lower() in _WORDLIST:
+            if word.lower() in _COMMON_WORDS:
                 continue
             if word.lower() in ("i", "the", "a", "an"):
                 continue

@@ -1,32 +1,17 @@
-"""Ties capture -> OCR -> layout -> tier 0/1(/2) translation -> store
-together across the threads described in spec section 10:
+"""Ties capture -> OCR -> layout -> translation -> store together across
+three threads (spec section 10):
 
-  1. capture thread: the ONLY thread that ever calls backend.grab(). Owns
-     the one dxcam duplicator instance for this monitor and grabs
-     continuously, publishing the latest frame for both the OCR thread and
-     MirrorWindow (mode B) to read. This split exists because dxcam's
-     duplicator is a single shared object per monitor -- a second thread
-     creating its own "independent" dxcam instance for the same monitor
-     actually gets handed the SAME underlying instance, and concurrent
-     grab() calls against it are unsafe (reproduced directly: one thread
-     succeeded while the other crashed with a real COMError). A real user
-     asked for the mirror to reach 60fps; the previous design used a
-     second thread with mss (safe to run concurrently, but ~18ms/call,
-     capping around 55fps) specifically to avoid this hazard. Routing ALL
-     capture through one dedicated dxcam-owning thread instead gets both:
-     safety and the ~0.1ms/grab speed needed to actually hit 60fps.
-  2. ocr thread: never grabs frames itself -- reads whatever the capture
-     thread published most recently ("the latest frame", never a queue of
-     stale ones) and runs OCR+layout+translate-lookup on it.
-  3. fast-translate thread (tier 1, batches, writes non-final store entries)
-  4. refine thread (tier 2, optional -- only runs if a refine_translator is
-     given; not exercised with a real LLM in this project, see DECISIONS.md
-     phase 4)
+  1. capture: the ONLY thread that calls backend.grab(). A dxcam duplicator
+     is one shared object per monitor and concurrent grab() calls on it are
+     unsafe (reproduced: real COMError), so everything else reads the frame
+     this thread publishes.
+  2. ocr: reads the latest frame, skips it when nothing changed, runs
+     OCR + layout, and queues text that has stopped changing.
+  3. translate: loads the translator (LLM, or the NMT fallback) and works
+     through the queue, dropping text that is no longer on screen.
 
-All dependencies (capture backend, OCR function, translators, store) are
-injectable via constructor kwargs so this module is unit-testable without
-a GPU, a real screen, or a downloaded model -- production code just uses
-the defaults, which wire up the real implementations.
+All dependencies are injectable so this module is unit-testable without a
+GPU, a screen or a model.
 """
 from __future__ import annotations
 
@@ -34,10 +19,13 @@ import logging
 import queue
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Optional
 
-from gametrans.layout import Block, OcrLine, group_display_type, merge_lines, track_blocks
+import cv2
+import numpy as np
+
+from gametrans.layout import Block, OcrLine, merge_lines, track_blocks
 from gametrans.ocr_post import clean_text
 from gametrans.review_log import ReviewLog
 from gametrans.textrules import TextRules
@@ -45,8 +33,17 @@ from gametrans.regions import Region, crop_frame, rect_to_pixels
 from gametrans.store import Store
 from gametrans.textprep import prepare
 from gametrans.guards import check_translation
+from gametrans.interjections import translate_interjection
+from gametrans.translate_llm import context_key, is_dialogue
 
 logger = logging.getLogger("gametrans.pipeline")
+
+# guard limit for LLM output: a two-word label can legitimately triple
+_LLM_MAX_RATIO = 6.0
+_TERMINAL_PUNCT = (".", "!", "?", "…", ")", '"', ":")
+_PROFILE_RETRY_S = 2.0
+_FORCE_OCR_S = 1.0
+_HISTORY = 4  # dialogue lines remembered for context
 
 
 @dataclass(frozen=True)
@@ -115,6 +112,25 @@ def _default_profile_selector(cfg: dict):
 
 
 def _default_translator_factory(cfg: dict):
+    llm_cfg = cfg.get("llm", {})
+    if llm_cfg.get("enabled", True):
+        from gametrans.store import Store as _Store
+        from gametrans.translate_llm import LlmTranslator
+
+        glossary_store = _Store(glossary_path=cfg.get("text", {}).get("glossary_path", "glossary.json"),
+                                overrides_path="", cache_path="")
+        glossary_store.load_glossary()
+        llm = LlmTranslator(
+            server_path=llm_cfg.get("server_path", "runtime/llama/llama-server.exe"),
+            model_path=llm_cfg.get("model_path", "models/llm/typhoon-translate1.5-4b-q4_k_m.gguf"),
+            port=int(llm_cfg.get("port", 8089)),
+            parallel=int(llm_cfg.get("parallel", 4)),
+            glossary=glossary_store.get_glossary(),
+        )
+        if llm.start():
+            return llm
+        logger.warning("pipeline: LLM translator unavailable -- using the NLLB fallback")
+
     from gametrans.translate_fast import NllbCTranslator
 
     fast_cfg = cfg.get("fast", {})
@@ -127,6 +143,32 @@ def _default_translator_factory(cfg: dict):
         beam_size=int(fast_cfg.get("beam_size", 1)),
         intra_threads=int(fast_cfg.get("intra_threads", 0)),
     )
+
+
+def _set_timer_resolution(on: bool) -> None:
+    try:
+        import ctypes
+
+        winmm = ctypes.WinDLL("winmm")
+        (winmm.timeBeginPeriod if on else winmm.timeEndPeriod)(1)
+    except (OSError, AttributeError):
+        pass
+
+
+def _frame_signature(frame):
+    """Half-size copy of one channel for change detection (None for the
+    stand-in frames tests use). Any smaller and the final "." of a typed
+    sentence goes unnoticed."""
+    if not isinstance(frame, np.ndarray) or frame.ndim != 3:
+        return None
+    return cv2.resize(cv2.extractChannel(frame, 1), None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+
+
+def _same_frame(a, b) -> bool:
+    """True when no letter-sized area differs (one typed character does)."""
+    if a is None or b is None or a.shape != b.shape:  # resolution changed
+        return False
+    return int(np.count_nonzero(cv2.absdiff(a, b) > 18)) < 3
 
 
 def _covered(a: Block, b: Block) -> bool:
@@ -191,6 +233,10 @@ class Pipeline:
         self._translate_queue: "queue.Queue[str]" = queue.Queue()
         self._pending: set[str] = set()
         self._pending_lock = threading.Lock()
+        self._visible: frozenset[str] = frozenset()  # texts on screen now
+        self._history: tuple[str, ...] = ()
+        self.translator_name = ""  # set once the translator has loaded
+        self.last_translate_ms = 0.0
 
         self._frame_lock = threading.Lock()
         self._latest_frame: Optional[FrameResult] = None
@@ -254,12 +300,14 @@ class Pipeline:
             logger.error("pipeline: capture backend failed to start: %s", exc)
             return
 
-        target_fps = float(self.cfg.get("display", {}).get("mirror_fps", 60) or 60)
-        min_interval_s = 1.0 / max(target_fps, 1.0)
         last_loop_start = 0.0
 
+        _set_timer_resolution(True)  # 1ms sleeps, for 90-144fps targets
         try:
             while not self._stop_event.is_set():
+                # re-read each loop: the FPS setting applies while running
+                target_fps = float(self.cfg.get("display", {}).get("mirror_fps", 60) or 60)
+                min_interval_s = 1.0 / max(target_fps, 1.0)
                 elapsed = time.monotonic() - last_loop_start
                 if elapsed < min_interval_s:
                     # time.sleep(), not self._stop_event.wait(): measured on
@@ -280,64 +328,57 @@ class Pipeline:
                     with self._raw_frame_lock:
                         self._latest_raw_frame = frame
         finally:
+            _set_timer_resolution(False)
             backend.close()
 
     # ------------------------------------------------------------------ ocr
 
+    def _select_profile(self):
+        try:
+            return self._profile_selector(self.cfg)
+        except Exception as exc:  # noqa: BLE001 - selection must not block startup
+            logger.warning("pipeline: profile selection failed (%s) -- using generic", exc)
+            return None
+
     def _ocr_loop(self, monitor) -> None:
-        # Real-world race, found from a real user report ("กระตุก" / slow
-        # translations that traced back to always landing on the
-        # full-screen `generic` profile despite profiles/p5x.json's match
-        # rules being correct): profile selection reads the CURRENT
-        # foreground window, but this thread starts the instant start()
-        # is called -- whether that's autostart firing on app launch, a
-        # hotkey, or clicking the start button, the user's own app window
-        # (or whatever launched it) is still focused at that exact
-        # instant, not the game they're about to switch to. Profile is
-        # only ever picked once per pipeline start, so getting it wrong
-        # here means full-screen scanning for the entire session. Give
-        # the user a short window to alt-tab to the game first.
-        # Default 0 here (not the shipped config.default.json value of 2.5)
-        # so tests that construct Pipeline with a raw inline cfg dict --
-        # nearly all of them -- stay fast and deterministic without
-        # needing to remember to set this key; real runs always go
-        # through load_config(), which merges in the real 2.5s default.
+        # Profile selection reads the FOREGROUND window, which right after
+        # pressing start is still this app. So while only the generic profile
+        # matches, keep checking until the game window comes to the front.
         delay_s = float(self.cfg.get("regions", {}).get("profile_select_delay_s", 0) or 0)
         if delay_s > 0:
             self._stop_event.wait(delay_s)
-        try:
-            profile = self._profile_selector(self.cfg)
-        except Exception as exc:  # noqa: BLE001 - profile selection must not block startup
-            logger.warning("pipeline: profile selection failed (%s) -- using no regions (generic)", exc)
-            profile = None
-        self.active_profile = profile
-        self._rules = TextRules.from_profile(profile)
-        regions = list(getattr(profile, "regions", ()) or ())
-        if regions:
-            logger.info("pipeline: profile %r active with %d region(s)", profile.id, len(regions))
-        else:
-            logger.info("pipeline: no regions -- scanning full screen (generic)")
 
         glossary = self.store.get_glossary()
-        # generic (no regions): a single block-tracking history for the
-        # whole frame. With regions: one independent history per region
-        # (each region's blocks are tracked separately so text in one
-        # region never gets matched against a differently-positioned
-        # region's text).
+        regions: list[Region] = []
+        region_cfgs: dict[str, dict] = {}
+        region_prev_blocks: dict[str, list[Block]] = {}
         prev_blocks: list[Block] = []
-        region_prev_blocks: dict[str, list[Block]] = {r.name: [] for r in regions}
-        region_cfgs = {r.name: self._build_region_cfg(r) for r in regions}
 
-        # spec section 9: eco mode caps the OCR loop rate and can lower
-        # this thread's OS priority so the game keeps GPU/CPU headroom.
-        # Both are opt-in (0 / false = the section 3D "always-on" default:
-        # uncapped, normal priority) -- never throttled automatically.
+        def _apply(profile) -> None:
+            self.active_profile = profile
+            self._rules = TextRules.from_profile(profile)
+            regions[:] = list(getattr(profile, "regions", ()) or ())
+            region_cfgs.clear()
+            region_cfgs.update({r.name: self._build_region_cfg(r) for r in regions})
+            region_prev_blocks.clear()
+            region_prev_blocks.update({r.name: [] for r in regions})
+            logger.info("pipeline: profile %r, %d region(s)", getattr(profile, "id", "generic"), len(regions))
+
+        _apply(self._select_profile())
+        last_profile_check = time.monotonic()
+
         capture_cfg = self.cfg.get("capture", {})
         max_ocr_fps = float(capture_cfg.get("max_ocr_fps", 0) or 0)
         min_interval_s = 1.0 / max_ocr_fps if max_ocr_fps > 0 else 0.0
         if bool(self.cfg.get("resources", {}).get("low_priority", False)):
             self._set_low_priority()
+        hold_cycles = int(self.cfg.get("layout", {}).get("hold_cycles", 2))
         last_loop_start = 0.0
+        last_signature = None
+        last_ocr_at = 0.0
+        last_emitted = None
+        cur_blocks: list[Block] = []
+        ocr_ms = 0.0
 
         while not self._stop_event.is_set():
             if min_interval_s > 0:
@@ -352,44 +393,68 @@ class Pipeline:
             if frame is None:
                 self._stop_event.wait(0.01)
                 continue
-            t0 = time.perf_counter()
 
             now = time.monotonic()
-            try:
-                if regions:
-                    all_blocks: list[Block] = []
-                    for region in regions:
-                        px = rect_to_pixels(region.rect, monitor.width, monitor.height)
-                        offset_x, offset_y = px[0], px[1]
-                        crop = crop_frame(frame, region.rect)
-                        region_cfg = region_cfgs[region.name]
-                        lines = self._ocr_func(crop, region_cfg)
-                        offset_lines = self._prepare_lines(lines, offset_x, offset_y, monitor.height)
-                        cur = merge_lines(offset_lines, region_cfg)
-                        region_prev_blocks[region.name] = track_blocks(
-                            region_prev_blocks[region.name], cur, now, region_cfg
-                        )
-                        # regions may overlap (a banner inside a dialogue
-                        # area): keep the first region's reading of any spot
-                        earlier = list(all_blocks)
-                        all_blocks.extend(
-                            b for b in region_prev_blocks[region.name]
-                            if not any(_covered(b, kept) for kept in earlier)
-                        )
-                    cur_blocks = all_blocks
-                else:
-                    lines = self._ocr_func(frame, self.cfg)
-                    cleaned = self._prepare_lines(lines, 0, 0, monitor.height)
-                    cur_merged = merge_lines(cleaned, self.cfg)
-                    prev_blocks = track_blocks(prev_blocks, cur_merged, now, self.cfg)
-                    cur_blocks = prev_blocks
-            except Exception as exc:  # noqa: BLE001 - one bad frame must not kill the loop
-                logger.warning("pipeline: OCR failed on a frame (%s)", exc)
-                self._stop_event.wait(0.05)
-                continue
-            ocr_ms = (time.perf_counter() - t0) * 1000
+            if getattr(self.active_profile, "id", "generic") == "generic" and now - last_profile_check >= _PROFILE_RETRY_S:
+                last_profile_check = now
+                found = self._select_profile()
+                if getattr(found, "id", "generic") != "generic":
+                    _apply(found)
+                    last_signature = None
 
-            translated = self._translate_blocks(cur_blocks, glossary)
+            signature = _frame_signature(frame)
+            holding = any(b.hold_left < hold_cycles for b in cur_blocks)
+            unchanged = (
+                not holding
+                and now - last_ocr_at < _FORCE_OCR_S
+                and _same_frame(signature, last_signature)
+            )
+            if unchanged:
+                # nothing new to read; text already found may now have settled
+                self._stop_event.wait(0.008)
+            else:
+                t0 = time.perf_counter()
+                try:
+                    if regions:
+                        all_blocks: list[Block] = []
+                        for region in regions:
+                            px = rect_to_pixels(region.rect, monitor.width, monitor.height)
+                            offset_x, offset_y = px[0], px[1]
+                            crop = crop_frame(frame, region.rect)
+                            region_cfg = region_cfgs[region.name]
+                            lines = self._ocr_func(crop, region_cfg)
+                            offset_lines = self._prepare_lines(lines, offset_x, offset_y)
+                            cur = merge_lines(offset_lines, region_cfg)
+                            region_prev_blocks[region.name] = track_blocks(
+                                region_prev_blocks[region.name], cur, now, region_cfg
+                            )
+                            # regions may overlap: keep the first region's
+                            # reading of any spot
+                            earlier = list(all_blocks)
+                            all_blocks.extend(
+                                b for b in region_prev_blocks[region.name]
+                                if not any(_covered(b, kept) for kept in earlier)
+                            )
+                        cur_blocks = all_blocks
+                    else:
+                        lines = self._ocr_func(frame, self.cfg)
+                        cleaned = self._prepare_lines(lines, 0, 0)
+                        cur_merged = merge_lines(cleaned, self.cfg)
+                        prev_blocks = track_blocks(prev_blocks, cur_merged, now, self.cfg)
+                        cur_blocks = prev_blocks
+                except Exception as exc:  # noqa: BLE001 - one bad frame must not kill the loop
+                    logger.warning("pipeline: OCR failed on a frame (%s)", exc)
+                    self._stop_event.wait(0.05)
+                    continue
+                ocr_ms = (time.perf_counter() - t0) * 1000
+                last_signature, last_ocr_at = signature, now
+
+            self._visible = frozenset(b.text for b in cur_blocks)
+            translated = self._translate_blocks(cur_blocks, glossary, time.monotonic())
+            state = tuple((t.block.id, t.block.x1, t.block.y1, t.block.text, t.thai) for t in translated)
+            if unchanged and state == last_emitted:
+                continue
+            last_emitted = state
 
             self._frame_counter += 1
             result = FrameResult(
@@ -404,7 +469,10 @@ class Pipeline:
             with self._frame_lock:
                 self._latest_frame = result
             self.on_frame(result)
-            self.on_status(StatusUpdate(ocr_ms=ocr_ms, translate_ms=0.0, block_count=len(cur_blocks), active_tier="1"))
+            self.on_status(StatusUpdate(
+                ocr_ms=ocr_ms, translate_ms=self.last_translate_ms,
+                block_count=len(cur_blocks), active_tier=self.translator_name or "...",
+            ))
 
     def _set_low_priority(self) -> None:
         try:
@@ -429,49 +497,83 @@ class Pipeline:
         layout_cfg = cfg.setdefault("layout", {})
         layout_cfg["stable_ms_for_refine"] = preset.get("stable_ms_for_refine", layout_cfg.get("stable_ms_for_refine", 500))
         layout_cfg["context_lines"] = preset.get("context_lines", layout_cfg.get("context_lines", 3))
-        if "stylized_pass" in preset:
-            cfg.setdefault("ocr", {})["stylized_pass"] = bool(preset["stylized_pass"])
         if region.min_score is not None:
             cfg.setdefault("ocr", {})["min_score"] = region.min_score
         return cfg
 
-    def _prepare_lines(self, lines: list[OcrLine], dx: float, dy: float, frame_h: float) -> list[OcrLine]:
+    def _prepare_lines(self, lines: list[OcrLine], dx: float, dy: float) -> list[OcrLine]:
         """Clean raw OCR lines, apply the profile's text rules, drop text the
-        profile says never to translate, shift into frame coordinates and
-        join big stylized titles into one phrase."""
+        profile says never to translate and shift into frame coordinates."""
         out: list[OcrLine] = []
         for ln in lines:
             text = self._rules.fix(clean_text(ln.text))
             self._review.record(ln.text, text, ln.score)
-            if self._rules.should_skip(text):
+            if not text or self._rules.should_skip(text):
                 continue
-            out.append(OcrLine(x1=ln.x1 + dx, y1=ln.y1 + dy, x2=ln.x2 + dx, y2=ln.y2 + dy, text=text, score=ln.score))
-        return group_display_type(out, frame_h)
+            out.append(replace(ln, x1=ln.x1 + dx, y1=ln.y1 + dy, x2=ln.x2 + dx, y2=ln.y2 + dy, text=text))
+        return out
 
-    def _translate_blocks(self, blocks: list[Block], glossary: dict) -> list[TranslatedBlock]:
+    def _settled(self, block: Block, now: float) -> bool:
+        """Has the text stopped changing? Visual novels type it out letter by
+        letter; a sentence that ends in punctuation needs less waiting."""
+        layout_cfg = self.cfg.get("layout", {})
+        key = "settle_punct_ms" if block.text.rstrip().endswith(_TERMINAL_PUNCT) else "settle_ms"
+        # default 0 so tests with a bare cfg dict translate immediately;
+        # load_config() supplies the real values
+        wait_ms = float(layout_cfg.get(key, 0))
+        return (now - block.stable_since) * 1000.0 >= wait_ms
+
+    def _translate_blocks(self, blocks: list[Block], glossary: dict, now: float) -> list[TranslatedBlock]:
+        by_term = {" ".join(k.split()).casefold(): v for k, v in glossary.items()}
         translated: list[TranslatedBlock] = []
         for block in blocks:
             fixed = self._rules.override(block.text)
+            if fixed is None:
+                # a label that IS a glossary term needs no model
+                fixed = by_term.get(" ".join(block.text.split()).casefold())
+            if fixed is None:
+                fixed = translate_interjection(block.text)
             if fixed is not None:
                 translated.append(TranslatedBlock(block=block, thai=fixed, final=True))
                 continue
-            entry = self.store.lookup(block.text)
+            self._remember(block, now)
+            entry = self.store.lookup(self._key(block.text))
             if entry is not None:
                 translated.append(TranslatedBlock(block=block, thai=entry.thai, final=entry.final))
                 continue
 
-            prepared = prepare(block.text, glossary)
-            if prepared.skip:
-                # nothing translatable (pure numbers/symbols) -- show as-is, no queueing
+            if prepare(block.text, glossary).skip:
+                # nothing translatable (pure numbers/symbols) -- show as-is
                 self.store.put(block.text, block.text, tier=0, final=True)
                 translated.append(TranslatedBlock(block=block, thai=block.text, final=True))
                 continue
 
-            self._enqueue_translation(block.text)
+            if self._settled(block, now):
+                self._enqueue_translation(block.text)
             translated.append(TranslatedBlock(block=block, thai=block.text, final=False))
         return translated
 
-    # ------------------------------------------------------- fast-translate
+    def _remember(self, block: Block, now: float) -> None:
+        """Keep the last few finished dialogue lines, as context for the next."""
+        if is_dialogue(block.text) and block.text not in self._history and self._settled(block, now):
+            # a new tuple each time: the translate thread reads it unlocked
+            self._history = (self._history + (block.text,))[-_HISTORY:]
+
+    def _key(self, text: str) -> str:
+        history = self._history
+        earlier = history[: history.index(text)] if text in history else history
+        return context_key(text, earlier)
+
+    def _context(self, batch: list[str]) -> list[tuple[str, str]]:
+        """(english, thai) of the dialogue shown before this batch."""
+        pairs = []
+        for source in self._history:
+            entry = None if source in batch else self.store.lookup(self._key(source))
+            if entry is not None and entry.thai != source:
+                pairs.append((source, entry.thai))
+        return pairs
+
+    # ----------------------------------------------------------- translate
 
     def _enqueue_translation(self, text: str) -> None:
         with self._pending_lock:
@@ -480,91 +582,87 @@ class Pipeline:
             self._pending.add(text)
         self._translate_queue.put(text)
 
+    def _next_batch(self, waiting: list[str], size: int) -> list[str]:
+        """Take up to `size` texts, longest first (dialogue before labels),
+        forgetting any that have since left the screen -- including the
+        half-typed versions of a sentence."""
+        while True:
+            try:
+                waiting.append(self._translate_queue.get_nowait())
+            except queue.Empty:
+                break
+        visible = self._visible
+        gone = [t for t in waiting if t not in visible or self.store.lookup(self._key(t)) is not None]
+        if gone:
+            with self._pending_lock:
+                self._pending.difference_update(gone)
+            waiting[:] = [t for t in waiting if t not in gone]
+        waiting.sort(key=len, reverse=True)
+        batch, waiting[:] = waiting[:size], waiting[size:]
+        return batch
+
     def _fast_translate_loop(self) -> None:
         try:
             translator = self._fast_translator_factory(self.cfg)
-        except Exception as exc:  # noqa: BLE001 - tier 1 unavailable must not kill the app
-            logger.error("pipeline: tier-1 translator failed to load: %s", exc)
+        except Exception as exc:  # noqa: BLE001 - no translator must not kill the app
+            logger.error("pipeline: translator failed to load: %s", exc)
             return
-
-        max_batch = int(self.cfg.get("fast", {}).get("max_batch", 16))
+        self.translator_name = getattr(translator, "name", "translator")
+        raw = bool(getattr(translator, "wants_raw_text", False))
+        tier = int(getattr(translator, "tier", 1))
+        max_batch = int(getattr(translator, "max_batch", 0) or self.cfg.get("fast", {}).get("max_batch", 16))
         glossary = self.store.get_glossary()
 
-        # Circuit breaker: a real deployment bug (wrong model_dir in
-        # config.default.json, found via a real user report -- every
-        # translate() call failed with FileNotFoundError) caused this loop
-        # to retry every batch every ~50-200ms forever with zero backoff,
-        # burning CPU on a problem that clearly wasn't going to fix itself.
-        # After a few consecutive failures, back off exponentially instead
-        # of hammering a persistently broken translator.
+        # Back off when the translator keeps failing instead of hammering it
+        # (a wrong model path once caused a retry storm every ~100ms).
         consecutive_failures = 0
+        waiting: list[str] = []
 
         while not self._stop_event.is_set():
             if self._watchdog is not None:
                 self._watchdog.heartbeat("fast_translate")
-            try:
-                text = self._translate_queue.get(timeout=0.05)
-            except queue.Empty:
+            if not waiting:
+                try:
+                    waiting.append(self._translate_queue.get(timeout=0.05))
+                except queue.Empty:
+                    continue
+            batch = self._next_batch(waiting, max_batch)
+            if not batch:
                 continue
 
-            batch = [text]
-            while len(batch) < max_batch:
-                try:
-                    batch.append(self._translate_queue.get_nowait())
-                except queue.Empty:
-                    break
-
-            # Second dedup pass: even with the put-before-discard ordering
-            # below, a text can still end up enqueued twice in rare timing
-            # windows (observed empirically, not just theoretically -- a
-            # prior version of this loop without this check flaked at
-            # roughly 1-in-10 runs under this project's uncapped-loop
-            # speeds). Re-checking the store here is cheap insurance: if
-            # some other batch already answered this exact text since it
-            # was queued, skip re-translating it.
-            already_answered = [t for t in batch if self.store.lookup(t) is not None]
-            if already_answered:
-                with self._pending_lock:
-                    for t in already_answered:
-                        self._pending.discard(t)
-                batch = [t for t in batch if t not in already_answered]
-                if not batch:
-                    continue
-
-            prepared_list = [prepare(t, glossary) for t in batch]
+            prepared = [prepare(t, {} if raw else glossary) for t in batch]
+            sources = [p.restore(p.text) if raw else p.text for p in prepared]
+            started = time.perf_counter()
             try:
-                raw_outputs = translator.translate([p.text for p in prepared_list])
+                if getattr(translator, "wants_context", False):
+                    outputs = translator.translate(sources, context=self._context(batch))
+                else:
+                    outputs = translator.translate(sources)
                 consecutive_failures = 0
+                self.last_translate_ms = (time.perf_counter() - started) * 1000
             except Exception as exc:  # noqa: BLE001 - one failed batch must not kill the loop
                 consecutive_failures += 1
                 if consecutive_failures <= 3:
-                    logger.warning("pipeline: tier-1 translate failed for a batch (%s)", exc)
+                    logger.warning("pipeline: translate failed for a batch (%s)", exc)
                 elif consecutive_failures == 4:
-                    logger.error(
-                        "pipeline: tier-1 translate has failed %d times in a row (%s) -- "
-                        "backing off instead of retrying every batch",
-                        consecutive_failures, exc,
-                    )
-                raw_outputs = None
+                    logger.error("pipeline: translate keeps failing (%s) -- backing off", exc)
+                outputs = None
                 if consecutive_failures > 3:
-                    backoff_s = min(2.0 * (consecutive_failures - 3), 30.0)
-                    self._stop_event.wait(backoff_s)
+                    self._stop_event.wait(min(2.0 * (consecutive_failures - 3), 30.0))
 
             for i, t in enumerate(batch):
-                # Write the store result BEFORE clearing `_pending` for this
-                # text. If cleared first, the capture/OCR thread could look
-                # this text up between the two steps, miss (not in store
-                # yet) and not-pending (already cleared), and re-enqueue a
-                # duplicate translate call for text already in flight.
-                if raw_outputs is not None:
-                    restored = prepared_list[i].restore(raw_outputs[i])
-                    result = check_translation(t, restored)
+                # store BEFORE clearing `_pending`, so the OCR thread can never
+                # see the text as neither stored nor in flight
+                if outputs is not None:
+                    restored = prepared[i].restore(outputs[i])
+                    limits = {"max_ratio": _LLM_MAX_RATIO} if raw else {}
+                    result = check_translation(t, restored, **limits)
                     if result.ok:
-                        self.store.put(t, restored, tier=1, final=False)
+                        self.store.put(self._key(t), restored, tier=tier, final=tier >= 2)
                     else:
-                        logger.debug("pipeline: guard rejected tier-1 output for %r (%s)", t, result.reason)
-                        # store the original text as a final fallback so we
-                        # stop retrying every frame (spec 8.6: never show junk)
-                        self.store.put(t, t, tier=0, final=True)
+                        logger.debug("pipeline: guard rejected output for %r (%s)", t, result.reason)
+                        # keep the original for this session only (never
+                        # persisted), so it is retried next time
+                        self.store.put(self._key(t), t, tier=0, final=False)
                 with self._pending_lock:
                     self._pending.discard(t)

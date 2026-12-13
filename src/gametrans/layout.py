@@ -10,7 +10,8 @@ window so a block that briefly disappears is not immediately dropped.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace, field
+import re
+from dataclasses import dataclass, replace
 from typing import Any
 
 _POSITION_EPS_PX = 3.0
@@ -24,6 +25,11 @@ class OcrLine:
     y2: float
     text: str
     score: float
+    bg: tuple[int, int, int] | None = None  # RGB panel colour under the text
+    fg: tuple[int, int, int] | None = None  # RGB text colour
+    # something other than the panel runs between this row and the one above
+    # (the space between two menu buttons): never wrap them together
+    break_above: bool = False
 
 
 @dataclass
@@ -40,6 +46,8 @@ class Block:
     stable_cycles: int
     stable_since: float
     hold_left: int = 0  # internal: frames remaining before a vanished block is dropped
+    bg: tuple[int, int, int] | None = None
+    fg: tuple[int, int, int] | None = None
 
 
 def _cfg_get(cfg: Any, *path: str, default: Any = None) -> Any:
@@ -54,54 +62,16 @@ def _cfg_get(cfg: Any, *path: str, default: Any = None) -> Any:
     return default if node is None else node
 
 
-def group_display_type(lines: list[OcrLine], frame_h: float, min_frac: float = 0.09) -> list[OcrLine]:
-    """Join the words of a big stylized title ("The New Phantom / Thieves
-    Have Arrived!") into ONE line in reading order. Display type is set in
-    scattered, tilted, mixed-size words, so merge_lines' strict alignment
-    rules would leave each word as its own block and translate them out of
-    context. Only lines taller than `min_frac` of the frame take part, so
-    ordinary menus and dialogue are untouched."""
-    anchors = [ln.y2 - ln.y1 for ln in lines if (ln.y2 - ln.y1) >= min_frac * frame_h]
-    if not anchors:
-        return lines
-    # smaller words of the same title ("Have") join once a big word exists
-    big = [ln for ln in lines if (ln.y2 - ln.y1) >= 0.5 * max(anchors)]
-    if len(big) < 2:
-        return lines
-    groups: list[list[OcrLine]] = []
-    for ln in big:
-        h = ln.y2 - ln.y1
-        for g in groups:
-            if any(
-                ln.x1 - 0.8 * h <= o.x2 and o.x1 - 0.8 * h <= ln.x2
-                and ln.y1 - 0.8 * h <= o.y2 and o.y1 - 0.8 * h <= ln.y2
-                for o in g
-            ):
-                g.append(ln)
-                break
-        else:
-            groups.append([ln])
-    out = [ln for ln in lines if ln not in big]
-    for g in groups:
-        if len(g) < 2:
-            out.extend(g)
-            continue
-        avg_h = sum(o.y2 - o.y1 for o in g) / len(g)
-        rows: list[list[OcrLine]] = []
-        for o in sorted(g, key=lambda o: (o.y1 + o.y2) / 2):
-            cy = (o.y1 + o.y2) / 2
-            if rows and cy - (rows[-1][-1].y1 + rows[-1][-1].y2) / 2 <= 0.35 * avg_h:
-                rows[-1].append(o)
-            else:
-                rows.append([o])
-        ordered = [o for row in rows for o in sorted(row, key=lambda o: o.x1)]
-        out.append(OcrLine(
-            x1=min(o.x1 for o in g), y1=min(o.y1 for o in g),
-            x2=max(o.x2 for o in g), y2=max(o.y2 for o in g),
-            text=" ".join(o.text for o in ordered),
-            score=min(o.score for o in g),
-        ))
-    return out
+_PANEL_MAX_DIST = 40.0
+_HAS_WORD_RE = re.compile(r"[^\W\d_]{3}")
+
+
+def _same_panel(a: tuple[int, int, int] | None, b: tuple[int, int, int] | None) -> bool:
+    """False when two boxes are known to sit on different backgrounds (a
+    button under an item label, say)."""
+    if a is None or b is None:
+        return True
+    return sum((x - y) ** 2 for x, y in zip(a, b)) <= _PANEL_MAX_DIST ** 2
 
 
 def _join_row_fragments(lines: list[OcrLine]) -> list[OcrLine]:
@@ -124,7 +94,7 @@ def _join_row_fragments(lines: list[OcrLine]) -> list[OcrLine]:
             h = min(cur.y2 - cur.y1, o.y2 - o.y1)
             overlap = min(cur.y2, o.y2) - max(cur.y1, o.y1)
             hmax = max(cur.y2 - cur.y1, o.y2 - o.y1)
-            if h <= 0 or overlap < 0.6 * h or hmax > 1.4 * h:
+            if h <= 0 or overlap < 0.6 * h or hmax > 1.4 * h or not _same_panel(cur.bg, o.bg):
                 continue
             if -1.0 * h <= o.x1 - cur.x2 <= 0.8 * h:
                 used[j] = True
@@ -132,6 +102,7 @@ def _join_row_fragments(lines: list[OcrLine]) -> list[OcrLine]:
                     x1=min(cur.x1, o.x1), y1=min(cur.y1, o.y1),
                     x2=max(cur.x2, o.x2), y2=max(cur.y2, o.y2),
                     text=cur.text + " " + o.text, score=min(cur.score, o.score),
+                    bg=cur.bg, fg=cur.fg,
                 )
         out.append(cur)
     return out
@@ -140,10 +111,14 @@ def _join_row_fragments(lines: list[OcrLine]) -> list[OcrLine]:
 def merge_lines(lines: list[OcrLine], cfg: Any = None) -> list[Block]:
     """Merge same-frame OCR lines into blocks. Deterministic regardless of
     input order (always sorts by (y1, x1) first)."""
-    ordered = sorted(_join_row_fragments(lines), key=lambda ln: (ln.y1, ln.x1))
+    # lines carrying panel colours come from ocr.run_ocr, which has already
+    # joined each row while looking at the pixels between the words
+    if any(ln.bg is None for ln in lines):
+        lines = _join_row_fragments(lines)
+    ordered = sorted(lines, key=lambda ln: (ln.y1, ln.x1))
 
     class _Open:
-        __slots__ = ("x1", "y1", "x2", "y2", "texts", "line_h", "last_x1", "last_center", "last_y2")
+        __slots__ = ("x1", "y1", "x2", "y2", "texts", "line_h", "last_x1", "last_center", "last_y2", "bg", "fg")
 
         def __init__(self, ln: OcrLine) -> None:
             self.x1, self.y1, self.x2, self.y2 = ln.x1, ln.y1, ln.x2, ln.y2
@@ -152,6 +127,7 @@ def merge_lines(lines: list[OcrLine], cfg: Any = None) -> list[Block]:
             self.last_x1 = ln.x1
             self.last_center = (ln.x1 + ln.x2) / 2
             self.last_y2 = ln.y2
+            self.bg, self.fg = ln.bg, ln.fg
 
     open_blocks: list[_Open] = []
 
@@ -159,12 +135,21 @@ def merge_lines(lines: list[OcrLine], cfg: Any = None) -> list[Block]:
         h = max(ln.y2 - ln.y1, 1e-6)
         center = (ln.x1 + ln.x2) / 2
         best: _Open | None = None
-        for ob in open_blocks:
+        for ob in () if ln.break_above else open_blocks:
             gap = ln.y1 - ob.last_y2
             if not (-0.3 * h <= gap <= 0.9 * h):
                 continue
+            # a speaker name above its line: one word set well apart
+            if len(ob.texts) == 1 and " " not in ob.texts[0].strip() and gap > 0.5 * h:
+                continue
             ratio = h / ob.line_h
             if not (0.7 <= ratio <= 1.4):
+                continue
+            # "IN TRANSIT:" / "COST:" are separate labels, not a wrapped sentence
+            if ob.texts[-1].endswith(":") or not _same_panel(ob.bg, ln.bg):
+                continue
+            # stacked values ("X5" over "1000PP") are not wrapped text
+            if not (_HAS_WORD_RE.search(ob.texts[-1]) or _HAS_WORD_RE.search(ln.text)):
                 continue
             left_aligned = abs(ln.x1 - ob.last_x1) <= 1.5 * h
             center_aligned = abs(center - ob.last_center) <= 1.5 * h
@@ -210,6 +195,8 @@ def merge_lines(lines: list[OcrLine], cfg: Any = None) -> list[Block]:
                 last_seen=0.0,
                 stable_cycles=0,
                 stable_since=0.0,
+                bg=ob.bg,
+                fg=ob.fg,
             )
         )
     return sorted(blocks, key=lambda b: (b.y1, b.x1))
@@ -228,6 +215,10 @@ def _iou(a: Block, b: Block) -> float:
     return inter / union if union > 0 else 0.0
 
 
+def _overlaps(a: Block, b: Block) -> bool:
+    return min(a.x2, b.x2) > max(a.x1, b.x1) and min(a.y2, b.y2) > max(a.y1, b.y1)
+
+
 def _find_match(cb: Block, candidates: list[Block]) -> Block | None:
     best: Block | None = None
     best_score = -1.0
@@ -235,9 +226,13 @@ def _find_match(cb: Block, candidates: list[Block]) -> Block | None:
         iou = _iou(cb, pb)
         close = abs(cb.x1 - pb.x1) < 4.0 and abs(cb.y1 - pb.y1) < 4.0
         same_text = cb.text == pb.text
+        # typewriter text: the same box, a longer string
+        growing = abs(cb.x1 - pb.x1) < pb.line_h and abs(cb.y1 - pb.y1) < 0.5 * pb.line_h and (
+            cb.text.startswith(pb.text) or pb.text.startswith(cb.text)
+        )
         if iou >= 0.5:
             score = iou
-        elif close and same_text:
+        elif (close and same_text) or growing:
             score = 0.5  # tie-broken below iou matches, above nothing
         else:
             continue
@@ -283,7 +278,7 @@ def track_blocks(prev: list[Block], cur: list[Block], now: float, cfg: Any = Non
                     text=cb.text, line_h=cb.line_h,
                     first_seen=match.first_seen, last_seen=now,
                     stable_cycles=stable_cycles, stable_since=stable_since,
-                    hold_left=hold_cycles,
+                    hold_left=hold_cycles, bg=cb.bg, fg=cb.fg,
                 )
             )
         else:
@@ -293,7 +288,7 @@ def track_blocks(prev: list[Block], cur: list[Block], now: float, cfg: Any = Non
                     text=cb.text, line_h=cb.line_h,
                     first_seen=now, last_seen=now,
                     stable_cycles=0, stable_since=now,
-                    hold_left=hold_cycles,
+                    hold_left=hold_cycles, bg=cb.bg, fg=cb.fg,
                 )
             )
             next_id += 1
@@ -302,7 +297,8 @@ def track_blocks(prev: list[Block], cur: list[Block], now: float, cfg: Any = Non
     for pb in prev:
         if pb.id in used_prev_ids:
             continue
-        if pb.hold_left > 1:
+        # never keep a stale block on top of new text
+        if pb.hold_left > 1 and not any(_overlaps(pb, cb) for cb in cur):
             result.append(replace(pb, hold_left=pb.hold_left - 1))
 
     if len(result) > max_blocks:

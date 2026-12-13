@@ -27,6 +27,7 @@ def sha256_of(path: Path, chunk_size: int = 1024 * 1024) -> str:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     if not MANIFEST_PATH.exists():
         print(f"ไม่พบ {MANIFEST_PATH}")
         return 1
