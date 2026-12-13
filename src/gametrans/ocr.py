@@ -53,6 +53,7 @@ _ROW_MAX_H_RATIO = 1.8   # "seen" has no ascenders/descenders: much shorter box
 _ROW_MAX_GAP = 1.8       # monospace fonts leave ~1.4 after a comma
 _BG_MAX_DIST = 40.0      # colour distance that still counts as "same panel"
 _DIVIDER_FRAC = 0.85     # a column this different from bg is a border line
+_BREAK_DIST = 20.0      # a dark scene is this close to a dark button, no closer
 _BREAK_FRAC = 0.5        # a pixel row this different between two text rows splits them
 
 
@@ -234,7 +235,7 @@ def _break_above(image: "np.ndarray", rows, box) -> bool:
         return False
     upper = max(above, key=lambda r: r[3])
     gap = image[upper[3]:y1, max(x1, upper[0]):min(x2, upper[2])].astype(np.float32)
-    off = np.linalg.norm(gap - _ring_median(image, box), axis=2) > _BG_MAX_DIST
+    off = np.linalg.norm(gap - _ring_median(image, box), axis=2) > _BREAK_DIST
     return bool(off.mean(axis=1).max() > _BREAK_FRAC)
 
 

@@ -137,6 +137,11 @@ class Store:
 
     # ------------------------------------------------------------ lookup
 
+    def override(self, text: str) -> Optional[str]:
+        """What the user typed for this sentence, if anything."""
+        with self._lock:
+            return self._overrides.get(text)
+
     def lookup(self, text: str) -> Optional[Entry]:
         with self._lock:
             if text in self._overrides:

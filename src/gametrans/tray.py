@@ -11,29 +11,20 @@ section 13.7: "ถ้าลงทะเบียน hotkey ไม่ได้ใ
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from PySide6 import QtGui, QtWidgets
 
 logger = logging.getLogger("gametrans.tray")
 
 
-def _build_icon() -> QtGui.QIcon:
-    pixmap = QtGui.QPixmap(32, 32)
-    pixmap.fill(QtGui.QColor(30, 30, 40))
-    painter = QtGui.QPainter(pixmap)
-    painter.setPen(QtGui.QColor(255, 255, 255))
-    font = painter.font()
-    font.setBold(True)
-    font.setPixelSize(20)
-    painter.setFont(font)
-    painter.drawText(pixmap.rect(), 0x0084, "T")  # Qt.AlignCenter value, avoid extra import
-    painter.end()
-    return QtGui.QIcon(pixmap)
+def build_icon() -> QtGui.QIcon:
+    return QtGui.QIcon(str(Path(__file__).parent / "data" / "icon.ico"))
 
 
 class TrayIcon(QtWidgets.QSystemTrayIcon):
     def __init__(self, main_window: QtWidgets.QWidget) -> None:
-        super().__init__(_build_icon(), main_window)
+        super().__init__(build_icon(), main_window)
         self.main_window = main_window
         self.setToolTip("Game Screen Translator")
 

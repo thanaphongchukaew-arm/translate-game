@@ -22,6 +22,7 @@ MDT_EFFECTIVE_DPI = 0
 # WDA_EXCLUDEFROMCAPTURE requires Windows 10 2004+ (build 19041+); on older
 # builds SetWindowDisplayAffinity silently no-ops or fails and callers must
 # fall back to another anti-feedback-loop strategy (spec section 15).
+WDA_NONE = 0x00000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 
 GWL_EXSTYLE = -20
@@ -129,6 +130,27 @@ def exclude_from_capture(hwnd: int) -> bool:
     except OSError as exc:
         logger.warning("platform_win: exclude_from_capture failed (%s)", exc)
         return False
+
+
+def allow_capture(hwnd: int) -> bool:
+    """Undo exclude_from_capture(): screenshots and recorders see the window again."""
+    try:
+        return bool(user32.SetWindowDisplayAffinity(wintypes.HWND(hwnd), WDA_NONE))
+    except OSError as exc:
+        logger.warning("platform_win: allow_capture failed (%s)", exc)
+        return False
+
+
+def window_overlaps_monitor(hwnd: int, monitor: MonitorInfo, margin: int = 16) -> bool:
+    """True if the window is visibly on `monitor`. `margin` ignores the
+    invisible resize border that makes a window maximized on the neighbouring
+    monitor spill a few pixels over. Unknown position counts as overlapping."""
+    rect = wintypes.RECT()
+    if not user32.GetWindowRect(wintypes.HWND(hwnd), ctypes.byref(rect)):
+        return True
+    overlap_x = min(rect.right, monitor.left + monitor.width) - max(rect.left, monitor.left)
+    overlap_y = min(rect.bottom, monitor.top + monitor.height) - max(rect.top, monitor.top)
+    return overlap_x > margin and overlap_y > margin
 
 
 def make_click_through(hwnd: int) -> None:

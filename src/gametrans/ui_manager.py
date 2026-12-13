@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from PySide6 import QtWidgets
 
+from gametrans import testset
 from gametrans.store import Store
 
 
@@ -16,6 +17,7 @@ class ManagerDialog(QtWidgets.QWidget):
     def __init__(self, store: Store, parent=None) -> None:
         super().__init__(parent)
         self.store = store
+        self.testset_path = testset.DEFAULT_PATH
 
         layout = QtWidgets.QVBoxLayout(self)
         self.tabs = QtWidgets.QTabWidget()
@@ -35,14 +37,42 @@ class ManagerDialog(QtWidgets.QWidget):
         v = QtWidgets.QVBoxLayout(tab)
         self.cache_table = QtWidgets.QTableWidget(0, 3)
         self.cache_table.setHorizontalHeaderLabels(["ต้นฉบับ", "คำแปล", "ชั้น"])
-        self.cache_table.horizontalHeader().setStretchLastSection(True)
+        header = self.cache_table.horizontalHeader()
+        header.setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        header.setSectionResizeMode(1, QtWidgets.QHeaderView.Stretch)
+        header.setSectionResizeMode(2, QtWidgets.QHeaderView.ResizeToContents)
         v.addWidget(self.cache_table)
 
         save_button = QtWidgets.QPushButton("จำถาวร (บันทึกแถวที่เลือกเป็น override)")
         save_button.clicked.connect(self._on_save_override)
         v.addWidget(save_button)
 
+        collect_button = QtWidgets.QPushButton(
+            "เก็บเป็นข้อทดสอบ (พิมพ์คำแปลที่ควรเป็นในช่องคำแปลก่อน ถ้ามี)"
+        )
+        collect_button.clicked.connect(self._on_collect)
+        v.addWidget(collect_button)
+        self.collect_note = QtWidgets.QLabel("")
+        v.addWidget(self.collect_note)
+
         self.tabs.addTab(tab, "คำแปลล่าสุด")
+
+    def _on_collect(self) -> None:
+        row = self.cache_table.currentRow()
+        if row < 0:
+            return
+        src_item = self.cache_table.item(row, 0)
+        thai_item = self.cache_table.item(row, 1)
+        if src_item is None or thai_item is None:
+            return
+        entry = self.store.lookup(src_item.text())
+        got = entry.thai if entry else thai_item.text()
+        try:
+            testset.add(src_item.text(), got, thai_item.text(), self.testset_path)
+        except (OSError, ValueError) as exc:
+            self.collect_note.setText(f"บันทึกไม่ได้: {exc}")
+            return
+        self.collect_note.setText(f"เก็บแล้ว: {testset.source_text(src_item.text())[:60]}")
 
     def _on_save_override(self) -> None:
         row = self.cache_table.currentRow()

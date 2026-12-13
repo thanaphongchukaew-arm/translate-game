@@ -27,6 +27,7 @@ models/llm/
 models/ocr/
 tests/fixtures/rec/*.png
 tests/fixtures/rec/truth.json
+game_lines.json
 
 # packaged .exe (scripts/build_exe.ps1)
 build/

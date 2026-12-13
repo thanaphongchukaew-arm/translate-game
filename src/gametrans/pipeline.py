@@ -34,7 +34,8 @@ from gametrans.store import Store
 from gametrans.textprep import prepare
 from gametrans.guards import check_translation
 from gametrans.interjections import translate_interjection
-from gametrans.translate_llm import context_key, is_dialogue
+from gametrans import tones
+from gametrans.translate_llm import cache_key, is_dialogue
 
 logger = logging.getLogger("gametrans.pipeline")
 
@@ -235,6 +236,7 @@ class Pipeline:
         self._pending_lock = threading.Lock()
         self._visible: frozenset[str] = frozenset()  # texts on screen now
         self._history: tuple[str, ...] = ()
+        self._speaker_of: dict[str, str] = {}  # dialogue line -> "m" / "f"
         self.translator_name = ""  # set once the translator has loaded
         self.last_translate_ms = 0.0
 
@@ -524,15 +526,20 @@ class Pipeline:
         return (now - block.stable_since) * 1000.0 >= wait_ms
 
     def _translate_blocks(self, blocks: list[Block], glossary: dict, now: float) -> list[TranslatedBlock]:
-        by_term = {" ".join(k.split()).casefold(): v for k, v in glossary.items()}
+        terms = {**glossary, **self._game_terms()}
+        by_term = {" ".join(k.split()).casefold(): v for k, v in terms.items()}
+        self._note_speakers(blocks)
+        tone = self._tone()
         translated: list[TranslatedBlock] = []
         for block in blocks:
             fixed = self._rules.override(block.text)
+            if fixed is None:  # what the user saved wins over built-in tables
+                fixed = self.store.override(block.text)
             if fixed is None:
                 # a label that IS a glossary term needs no model
                 fixed = by_term.get(" ".join(block.text.split()).casefold())
             if fixed is None:
-                fixed = translate_interjection(block.text)
+                fixed = translate_interjection(block.text, tone)
             if fixed is not None:
                 translated.append(TranslatedBlock(block=block, thai=fixed, final=True))
                 continue
@@ -559,10 +566,32 @@ class Pipeline:
             # a new tuple each time: the translate thread reads it unlocked
             self._history = (self._history + (block.text,))[-_HISTORY:]
 
+    def _tone(self) -> str:
+        # read every time: the setting applies while running
+        return tones.normalize(self.cfg.get("llm", {}).get("tone"))
+
+    def _game_terms(self) -> dict:
+        return dict(getattr(self.active_profile, "terms", None) or {})
+
+    def _note_speakers(self, blocks: list[Block]) -> None:
+        """A name tag listed in the profile, above a line, says who speaks it."""
+        known = getattr(self.active_profile, "speakers", None) or {}
+        if not known:
+            return
+        tags = [b for b in blocks if b.text.strip() in known]
+        for block in blocks:
+            if is_dialogue(block.text):
+                above = [t for t in tags if t.y1 < block.y1]
+                if above:
+                    self._speaker_of[block.text] = known[max(above, key=lambda t: t.y1).text.strip()]
+
     def _key(self, text: str) -> str:
         history = self._history
         earlier = history[: history.index(text)] if text in history else history
-        return context_key(text, earlier)
+        return cache_key(
+            text, earlier, self._tone(), self._speaker_of.get(text), self._game_terms(),
+            getattr(self.active_profile, "id", ""),
+        )
 
     def _context(self, batch: list[str]) -> list[tuple[str, str]]:
         """(english, thai) of the dialogue shown before this batch."""
@@ -633,9 +662,17 @@ class Pipeline:
             prepared = [prepare(t, {} if raw else glossary) for t in batch]
             sources = [p.restore(p.text) if raw else p.text for p in prepared]
             started = time.perf_counter()
+            # taken before translating: the setting may change meanwhile
+            keys = [self._key(t) for t in batch]
             try:
                 if getattr(translator, "wants_context", False):
-                    outputs = translator.translate(sources, context=self._context(batch))
+                    outputs = translator.translate(
+                        sources,
+                        context=self._context(batch),
+                        tone=self._tone(),
+                        speakers=[self._speaker_of.get(t) for t in batch],
+                        terms=self._game_terms(),
+                    )
                 else:
                     outputs = translator.translate(sources)
                 consecutive_failures = 0
@@ -658,11 +695,11 @@ class Pipeline:
                     limits = {"max_ratio": _LLM_MAX_RATIO} if raw else {}
                     result = check_translation(t, restored, **limits)
                     if result.ok:
-                        self.store.put(self._key(t), restored, tier=tier, final=tier >= 2)
+                        self.store.put(keys[i], restored, tier=tier, final=tier >= 2)
                     else:
                         logger.debug("pipeline: guard rejected output for %r (%s)", t, result.reason)
                         # keep the original for this session only (never
                         # persisted), so it is retried next time
-                        self.store.put(self._key(t), t, tier=0, final=False)
+                        self.store.put(keys[i], t, tier=0, final=False)
                 with self._pending_lock:
                     self._pending.discard(t)

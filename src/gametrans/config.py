@@ -33,6 +33,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "settle_punct_ms": 80, "settle_ms": 250,
     },
     "llm": {
+        "tone": "normal",
         "enabled": True,
         "server_path": "runtime/llama/llama-server.exe",
         "model_path": "models/llm/typhoon-translate1.5-4b-q4_k_m.gguf",

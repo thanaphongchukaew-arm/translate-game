@@ -11,10 +11,20 @@ import sys
 
 from PySide6 import QtCore, QtWidgets
 
+from gametrans import tones
 from gametrans.config import save_user_setting
 from gametrans.overlay import OverlayWindow
 from gametrans.pipeline import FrameResult, Pipeline, StatusUpdate
-from gametrans.platform_win import MOD_ALT, MOD_CONTROL, enumerate_monitors, exclude_from_capture, register_hotkey, unregister_hotkey
+from gametrans.platform_win import (
+    MOD_ALT,
+    MOD_CONTROL,
+    allow_capture,
+    enumerate_monitors,
+    exclude_from_capture,
+    register_hotkey,
+    unregister_hotkey,
+    window_overlaps_monitor,
+)
 from gametrans.store import Store
 from gametrans.ui_second_screen import MirrorWindow, PanelWindow
 from gametrans.watchdog import Watchdog
@@ -271,6 +281,14 @@ class MainWindow(QtWidgets.QWidget):
         note = QtWidgets.QLabel("จอ/โหมดมีผลตอนกดเริ่มแปลครั้งถัดไป ส่วน FPS มีผลทันที")
         note.setObjectName("hint")
         g.addWidget(note)
+        g.addWidget(self._section("ระดับความแรงของภาษา (คำหยาบและคำเรื่องเพศ)"))
+        self.tone_combo = QtWidgets.QComboBox()
+        for key, label in tones.LABELS.items():
+            self.tone_combo.addItem(label, userData=key)
+        current_tone = tones.normalize(self.cfg.get("llm", {}).get("tone"))
+        self.tone_combo.setCurrentIndex(self.tone_combo.findData(current_tone))
+        self.tone_combo.currentIndexChanged.connect(self._on_tone_changed)
+        g.addWidget(self.tone_combo)
         g.addStretch(1)
         self.settings_stack.addWidget(general)
 
@@ -306,6 +324,8 @@ class MainWindow(QtWidgets.QWidget):
         in_settings = self.pages.currentIndex() == 1
         self.pages.setCurrentIndex(0 if in_settings else 1)
         self.settings_button.setText("⚙" if in_settings else "✕")
+        if not in_settings and self.settings_nav.currentRow() == 1:
+            self._ensure_manager()  # list what was translated meanwhile
 
     def _show_settings_page(self, row: int) -> None:
         self.pages.setCurrentIndex(1)
@@ -369,6 +389,12 @@ class MainWindow(QtWidgets.QWidget):
         self.output_monitor_combo.setVisible(visible)
         self.output_section.setVisible(visible)
 
+    def _on_tone_changed(self) -> None:
+        tone = self.tone_combo.currentData()
+        # the running pipeline reads this dict for every line
+        self.cfg.setdefault("llm", {})["tone"] = tone
+        save_user_setting("llm.tone", tone, self.cfg.get("user_config_path", "config.user.json"))
+
     def _on_fps_changed(self) -> None:
         fps = int(self.fps_combo.currentData())
         # the running capture thread reads this dict every loop
@@ -379,8 +405,28 @@ class MainWindow(QtWidgets.QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt override
         super().showEvent(event)
-        exclude_from_capture(int(self.winId()))
+        self._update_capture_exclusion()
         self._register_hotkeys()
+
+    def moveEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().moveEvent(event)
+        self._update_capture_exclusion()
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        self._update_capture_exclusion()
+
+    def _update_capture_exclusion(self) -> None:
+        """Stay visible to screenshots unless OCR would read this window:
+        only while translating, and only on the captured monitor."""
+        if sys.platform != "win32":
+            return
+        hwnd = int(self.winId())
+        monitor = self._active_capture_monitor
+        if monitor is not None and window_overlaps_monitor(hwnd, monitor):
+            exclude_from_capture(hwnd)
+        else:
+            allow_capture(hwnd)
 
     def _register_hotkeys(self) -> None:
         if self._hotkeys_registered or sys.platform != "win32":
@@ -478,7 +524,9 @@ class MainWindow(QtWidgets.QWidget):
         if mode == "B" and isinstance(self._output_window, MirrorWindow):
             self._output_window.attach_pipeline(self._pipeline)
         self._active_capture_monitor = capture_monitor
+        self._update_capture_exclusion()  # before the first grab
         self._pipeline.start(capture_monitor)
+        self._rebind_manager()
 
         self.start_button.setText("■ หยุด")
         self.status_label.setText(f"กำลังทำงาน... (โหมด {mode})")
@@ -491,6 +539,8 @@ class MainWindow(QtWidgets.QWidget):
             self._output_window.close()
             self._output_window = None
         self._active_capture_monitor = None
+        self._update_capture_exclusion()
+        self._rebind_manager()
         self.start_button.setText("▶ เริ่มแปล")
         self.status_label.setText("หยุดแล้ว")
 
@@ -519,9 +569,16 @@ class MainWindow(QtWidgets.QWidget):
                 if was_mirror:
                     self._output_window.attach_pipeline(self._pipeline)
                 self._pipeline.start(monitor)
+                self._rebind_manager()
                 self._watchdog.restarted(name)
                 self.status_label.setText(f"รีสตาร์ทอัตโนมัติ ({name} ค้าง)")
                 return
+
+    def _rebind_manager(self) -> None:
+        """Starting or stopping changes which store is live; an open
+        translation page left on the old one would lose its edits."""
+        if self._manager_dialog is not None:
+            self._ensure_manager()
 
     def _ensure_manager(self) -> None:
         from gametrans.ui_manager import ManagerDialog

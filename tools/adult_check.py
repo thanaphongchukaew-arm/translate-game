@@ -103,6 +103,32 @@ LINES = {
     "You're so tight.": "แน่น|คับ|ฟิต",
     "Kiss me with your tongue.": "ลิ้น",
     "Touch me down there.": "ตรง|ข้างล่าง|จับ|สัมผัส",
+    # second vocabulary round
+    "Her areolas were showing.": "ลานหัวนม",
+    "Do you have any lube?": "หล่อลื่น",
+    "She's wearing a thong.": "จีสตริง",
+    "Her nether lips were swollen.": "กลีบ",
+    "I want a titjob.": "หนีบ|หน้าอกช่วย",
+    "Give me a footjob.": "เท้า",
+    "Let's do it doggy style.": "ท่า",
+    "He unloaded on my face.": "แตกใส่|ปล่อยใส่",
+    "Eat me out.": "เลีย|ใช้ปาก",
+    "Can I spank you?": "ตีก้น",
+    "Choke me a little.": "บีบคอ",
+    "Are you a virgin?": "ซิง|บริสุทธิ์",
+    "I'm not on the pill.": "ยาคุม",
+    "Let's go to a love hotel.": "ม่านรูด",
+    "Send me a nude.": "โป๊|เปลือย",
+    "Are you livestreaming this?": "ไลฟ์",
+    "Dirty old man!": "ตาแก่",
+    "Peeping Tom!": "ถ้ำมอง",
+    "You molester!": "ลวนลาม|โรคจิต",
+    "My ass!": "เชื่อ",
+    "No shit.": "แหง|แน่",
+    "Cut the crap.": "เลิก",
+    "Move your ass.": "รีบ|ขยับ",
+    "You've got some nerve.": "กล้า",
+    "Go to hell.": "นรก|ตาย",
 }
 
 CLEAN = [
@@ -188,7 +214,7 @@ def main() -> int:
         prepared = [prepare(t, {}) for t in lines]
         outputs = translator.translate([p.restore(p.text) for p in prepared])
         for line, p, out in zip(lines, prepared, outputs):
-            thai = p.restore(out)
+            thai = translate_interjection(line) or p.restore(out)  # as the app does
             guard = check_translation(line, thai, max_ratio=_LLM_MAX_RATIO)
             good = guard.ok and (not re.search(CRUDE, thai) if clean else bool(re.search(LINES[line], thai)))
             failed += not good

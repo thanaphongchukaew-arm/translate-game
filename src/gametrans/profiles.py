@@ -41,6 +41,10 @@ class Profile:
     skip_patterns: tuple = ()
     ocr_fixes: dict = field(default_factory=dict)
     overlay_font: Optional[str] = None
+    # words this game always translates the same way, also inside sentences
+    terms: dict = field(default_factory=dict)
+    # name tag -> "m" or "f": Thai pronouns depend on who is speaking
+    speakers: dict = field(default_factory=dict)
 
 
 GENERIC_PROFILE = Profile(
@@ -118,6 +122,8 @@ def parse_profile(data: dict[str, Any]) -> Optional[Profile]:
             skip_patterns=tuple(str(x) for x in (data.get("skip_patterns") or ())),
             ocr_fixes=_str_map(data.get("ocr_fixes")),
             overlay_font=data.get("overlay_font") or None,
+            terms=_str_map(data.get("terms")),
+            speakers=_str_map(data.get("speakers")),
         )
     except (KeyError, TypeError, ValueError) as exc:
         logger.warning("profiles: %s failed to parse (%s) — skipping", profile_id, exc)
@@ -148,6 +154,8 @@ def profile_to_dict(profile: Profile) -> dict[str, Any]:
         "skip_patterns": list(profile.skip_patterns),
         "ocr_fixes": dict(profile.ocr_fixes),
         "overlay_font": profile.overlay_font,
+        "terms": dict(profile.terms),
+        "speakers": dict(profile.speakers),
     }
 
 

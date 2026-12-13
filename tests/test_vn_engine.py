@@ -179,3 +179,239 @@ def test_cache_made_under_other_rules_is_redone(tmp_path):
     paths[2].write_text(json.dumps(data), encoding="utf-8")
     again.load()
     assert again.lookup("Hello.") is None
+
+
+def test_language_level_changes_only_crude_words():
+    from gametrans.interjections import translate_interjection
+    from gametrans.translate_llm import build_prompt, cache_key
+
+    assert translate_interjection("Shut the fuck up!") == "หุบปากไปเลยมึง!"
+    assert translate_interjection("Shut the fuck up!", "polite") == "เงียบเดี๋ยวนี้นะ!"
+    assert 'as "คนเลว"' in build_prompt("You bastard, give it back.", tone="polite")
+    assert cache_key("Where are you going?", tone="polite") == "Where are you going?"
+    assert cache_key("You bastard, give it back.", tone="polite") != "You bastard, give it back."
+
+
+def test_male_speaker_and_game_terms_reach_the_prompt_and_the_key():
+    from gametrans.translate_llm import build_messages, cache_key
+
+    said = build_messages("I can do it myself.", speaker="m")[-1]["content"]
+    assert "ผม" in said
+    assert "ผม" not in build_messages("PURCHASE", speaker="m")[-1]["content"]
+    assert cache_key("I can do it myself.", speaker="m") != "I can do it myself."
+    assert cache_key("Ask Kan.", terms={"Kan": "x"}, game="rec") == "Ask Kan.  [rec]"
+
+
+def test_name_tag_listed_in_the_profile_names_the_speaker():
+    from types import SimpleNamespace
+
+    from gametrans.pipeline import Pipeline
+
+    pipe = Pipeline.__new__(Pipeline)
+    pipe.active_profile = SimpleNamespace(speakers={"Kan": "m"})
+    pipe._speaker_of = {}
+    blocks = [SimpleNamespace(text="Kan", y1=10), SimpleNamespace(text="I can do it myself.", y1=80)]
+    pipe._note_speakers(blocks)
+    assert pipe._speaker_of == {"I can do it myself.": "m"}
+
+
+def test_collected_lines_are_kept_once_without_cache_tags(tmp_path):
+    from gametrans import testset
+
+    path = tmp_path / "lines.json"
+    testset.add("I'm coming!  [18+]  [rec]", "A", "A", path)
+    testset.add("I'm coming!", "A", "B", path)
+    assert testset.load(path) == [{"en": "I'm coming!", "got": "A", "want": "B"}]
+    path.write_text("{broken", encoding="utf-8")
+    try:
+        testset.add("Hi.", "A", "B", path)
+    except ValueError:
+        pass
+    assert path.read_text(encoding="utf-8") == "{broken"
+
+
+def test_collect_button_saves_the_edited_line(tmp_path):
+    from PySide6 import QtWidgets
+
+    from gametrans import testset
+    from gametrans.store import Store
+    from gametrans.ui_manager import ManagerDialog
+
+    app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])  # noqa: F841
+    store = Store(*(tmp_path / n for n in ("o.json", "g.json", "c.json")))
+    store.put("Get lost.  [ชาย]", "A", tier=2, final=True)
+    dialog = ManagerDialog(store)
+    dialog.testset_path = tmp_path / "lines.json"
+    dialog.refresh()
+    dialog.cache_table.setCurrentCell(0, 1)
+    dialog.cache_table.item(0, 1).setText("B")
+    dialog._on_collect()
+    assert testset.load(dialog.testset_path) == [{"en": "Get lost.", "got": "A", "want": "B"}]
+
+
+def test_a_second_copy_of_the_app_is_refused():
+    import sys
+
+    from gametrans.app import acquire_single_instance
+
+    if sys.platform != "win32":
+        return
+    name = f"Local\\GameTranslatorTest-{id(object())}"
+    assert acquire_single_instance(name)
+    assert not acquire_single_instance(name)
+
+
+def test_dark_scene_between_dark_buttons_still_separates_them():
+    import numpy as np
+
+    from gametrans.ocr import _break_above
+
+    panel = (59, 43, 50)
+    image = np.full((200, 400, 3), panel, np.uint8)
+    image[90:100] = (40, 25, 30)  # a dim door, only a little off the panel
+    boxes = [(100, 30, 300, 75), (120, 115, 280, 160)]
+    assert _break_above(image, boxes, boxes[1])
+    image[90:100] = (55, 40, 46)  # shading on the panel itself
+    assert not _break_above(image, boxes, boxes[1])
+
+
+def test_capital_labels_set_apart_are_not_one_sentence():
+    from gametrans.layout import OcrLine, merge_lines
+
+    def lines(a, b, gap):
+        return [OcrLine(90, 600, 460, 630, a, 0.9), OcrLine(90, 630 + gap, 420, 660 + gap, b, 0.9)]
+
+    assert len(merge_lines(lines("REQUIREMENTS MET", "SHOW PURCHASED", 24))) == 2
+    assert len(merge_lines(lines("DISARMING", "PRESENCE", 5))) == 1
+    assert len(merge_lines(lines("My clothes keep", "going missing.", 20))) == 1
+
+
+def test_panel_lists_translations_only():
+    from PySide6 import QtWidgets
+
+    from gametrans.layout import Block
+    from gametrans.pipeline import FrameResult, TranslatedBlock
+    from gametrans.ui_second_screen import PanelWindow
+
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+    block = Block(1, 0, 0, 10, 10, "Hello.", 10, 0, 0, 0, 0)
+    panel = PanelWindow()
+    panel.on_frame(FrameResult(1, (TranslatedBlock(block, "Hello.", False),), 100, 100))
+    panel.on_frame(FrameResult(2, (TranslatedBlock(block, "สวัสดี", True),), 100, 100))
+    assert [panel.list_widget.item(i).text() for i in range(panel.list_widget.count())] == ["สวัสดี"]
+
+
+def test_translation_page_follows_the_running_store(tmp_path, monkeypatch):
+    from PySide6 import QtWidgets
+
+    import gametrans.ui_main as ui_main
+
+    QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+    class FakePipeline:
+        def __init__(self, **_kw):
+            from gametrans.store import Store
+
+            self.store = Store(str(tmp_path / "o.json"), str(tmp_path / "g.json"), str(tmp_path / "c.json"))
+
+        def start(self, _monitor):
+            pass
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(ui_main, "Pipeline", FakePipeline)
+    win = ui_main.MainWindow({
+        "autostart": False, "run_in_tray": False,
+        "text": {"overrides_path": str(tmp_path / "o.json"), "glossary_path": str(tmp_path / "g.json")},
+        "cache": {"path": str(tmp_path / "c.json")},
+    })
+    win.mode_combo.setCurrentIndex(win.mode_combo.findData("C"))
+    win._show_settings_page(1)  # opened before translation starts
+    win._start()
+    assert win._manager_dialog.store is win._pipeline.store
+    running = win._pipeline.store
+    win._stop()
+    assert win._manager_dialog.store is not running
+
+
+def test_labels_and_stat_changes_need_no_model():
+    from gametrans.interjections import translate_interjection
+
+    assert translate_interjection("Main Menu") == "เมนูหลัก"
+    assert translate_interjection("Shame -2") == "ความอาย -2"
+    assert translate_interjection("Lust +5") == "ความใคร่ +5"
+    assert translate_interjection("Wait.") == "เดี๋ยว"  # speech, not the button "รอ"
+    assert translate_interjection("Please wait for me") is None
+
+
+def test_new_hints_leave_ordinary_sentences_alone():
+    from gametrans.translate_llm import build_prompt
+
+    for line in ("We made out a list of items.", "I unloaded on the dock all day.", "You creep around like a cat.",
+                 "Can you make out what that sign says?", "The game crashed on my load.",
+                 "Stop fooling around and get to work.", "There is a bulge in the wall."):
+        assert 'Translate "' not in build_prompt(line), line
+
+
+def test_saved_override_beats_the_built_in_tables(tmp_path):
+    from gametrans.layout import Block
+    from gametrans.pipeline import Pipeline
+    from gametrans.store import Store
+
+    store = Store(str(tmp_path / "o.json"), str(tmp_path / "g.json"), str(tmp_path / "c.json"))
+    store.set_override("Fuck you!", "คำของฉัน")
+    pipeline = Pipeline(cfg={}, on_frame=lambda f: None, on_status=lambda s: None, store=store)
+    block = Block(1, 0, 0, 10, 10, "Fuck you!", 10, 0, 0, 0, 0)
+    assert pipeline._translate_blocks([block], {}, 1.0)[0].thai == "คำของฉัน"
+
+
+def test_phrase_tables_are_whole_line_only_and_follow_the_level():
+    from gametrans import phrases
+    from gametrans.interjections import translate_interjection
+
+    assert translate_interjection("Good morning.") == "อรุณสวัสดิ์"
+    assert translate_interjection("Are you sure?") == "แน่ใจเหรอ?"
+    assert translate_interjection("Bedroom") == "ห้องนอน"
+    assert translate_interjection("Good morning to all of you") is None
+    assert translate_interjection("You jerk!", "raw") != translate_interjection("You jerk!", "polite")
+    assert set(phrases.CRUDE["polite"]) <= set(phrases.LINES)
+    # a table cannot know the speaker
+    values = [*phrases.LINES.values(), *phrases.LABELS.values()]
+    assert not [v for v in values if "ฉัน" in v or "ครับ" in v or "ค่ะ" in v]
+
+
+def test_a_button_spelled_like_a_noise_is_not_read_as_the_noise():
+    from gametrans.interjections import translate_interjection
+
+    assert translate_interjection("Ring") == "แหวน"
+    assert translate_interjection("Ring...") == "กริ๊ง..."
+    assert translate_interjection("Heart Rate +5") == "ชีพจร +5"
+
+
+def test_composed_vocabulary_is_whole_and_specific():
+    from gametrans import composed, tones
+    from gametrans.interjections import translate_interjection
+    from gametrans.translate_llm import build_prompt
+
+    assert translate_interjection("*giggles softly*") == "*หัวเราะคิกเบาๆ*"
+    assert translate_interjection("*nodded*") == "*พยักหน้า*"
+    assert translate_interjection("*dances wildly*") is None  # unknown adverb: the model's job
+    assert translate_interjection("giggles") is None
+    assert translate_interjection("Max Stamina +5") == "พลังกายสูงสุด +5"
+    prompt = build_prompt("Stop licking her pussy.")
+    assert 'Translate "licking her pussy"' in prompt and 'Translate "pussy"' not in prompt
+    assert set(composed.MILDER_HINTS) <= set(composed.HINTS)
+    assert not any("ควย" in a + b or "หี" in a + b for a, b in tones._HINTS.values())
+    for line in ("Touch your screen to continue.", "Kiss my ring.", "He grabbed his bag."):
+        assert 'Translate "' not in build_prompt(line), line
+
+
+def test_dirty_talk_lines_follow_the_level_and_are_whole_lines():
+    from gametrans.interjections import translate_interjection
+
+    assert translate_interjection("Lick my pussy harder!") == "เลียหีแรงๆ!"
+    assert translate_interjection("Suck my cock.") == "อมควยให้หน่อย"
+    assert "ควย" not in translate_interjection("Suck my cock.", "polite")
+    assert translate_interjection("Don't touch my tits.", "normal") == "อย่าสัมผัสหน้าอกนะ"
+    assert translate_interjection("Lick my pussy and then leave.") is None

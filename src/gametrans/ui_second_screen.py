@@ -146,6 +146,8 @@ class PanelWindow(QtWidgets.QWidget):
         """Call from the GUI thread only (connect via a queued Qt signal,
         same as OverlayWindow.update_frame)."""
         for tb in frame.blocks:
+            if not tb.thai or tb.thai == tb.block.text:  # pending or untranslatable
+                continue
             key = (tb.block.id, tb.thai)
             if key in self._seen:
                 continue

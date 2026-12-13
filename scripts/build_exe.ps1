@@ -8,12 +8,13 @@ $py = "$root\.venv\Scripts\python.exe"
 $out = "$root\dist\GameTranslator"
 
 # PyInstaller empties the output folder, so keep what the user saved in it
-$keep = "config.user.json", "glossary.json", "overrides.json", "translation_cache.json"
+$keep = "game_lines.json", "config.user.json", "glossary.json", "overrides.json", "translation_cache.json"
 $saved = "$root\build\userdata"
 New-Item -ItemType Directory -Force $saved | Out-Null
 foreach ($f in $keep) { if (Test-Path "$out\$f") { Copy-Item "$out\$f" $saved -Force } }
 
 & $py "$root\scripts\run_pyinstaller.py" --noconfirm --windowed --name GameTranslator `
+    --icon "$root\src\gametrans\data\icon.ico" `
     --distpath "$root\dist" --workpath "$root\build" --specpath "$root\build" `
     --paths "$root\src" `
     --add-data "$root\src\gametrans\data;gametrans/data" `

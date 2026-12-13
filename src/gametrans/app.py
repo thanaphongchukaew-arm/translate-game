@@ -85,6 +85,30 @@ def _run_offline_check() -> int:
     return 0 if ok else 1
 
 
+_INSTANCE_NAME = "Local\\GameTranslatorSingleInstance"
+_instance_handle = None  # held open for as long as this copy runs
+
+
+def acquire_single_instance(name: str = _INSTANCE_NAME) -> bool:
+    """False if another copy is already running. Two copies load two sets of
+    models until the graphics card is full and nothing gets translated."""
+    global _instance_handle
+    if sys.platform != "win32":
+        return True
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CreateMutexW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.LPCWSTR]
+    handle = kernel32.CreateMutexW(None, False, name)
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        kernel32.CloseHandle(wintypes.HANDLE(handle))
+        return False
+    _instance_handle = handle
+    return True
+
+
 def main() -> int:
     if "--offline-check" in sys.argv:
         return _run_offline_check()
@@ -94,9 +118,17 @@ def main() -> int:
 
     from PySide6 import QtWidgets
 
+    from gametrans.tray import build_icon
     from gametrans.ui_main import MainWindow
 
     app = QtWidgets.QApplication(sys.argv)
+    app.setWindowIcon(build_icon())
+    if not acquire_single_instance():
+        QtWidgets.QMessageBox.information(
+            None, "Game Translator",
+            "โปรแกรมแปลเปิดอยู่แล้ว\nใช้หน้าต่างที่เปิดอยู่ (ดูที่ถาดไอคอนมุมขวาล่างด้วย)",
+        )
+        return 0
     window = MainWindow(cfg)
     window.show()
     return app.exec()

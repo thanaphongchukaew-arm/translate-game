@@ -25,6 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Mapping, Sequence
 
+from gametrans import composed, tones
 from gametrans.interjections import uncensor
 from gametrans.llm_server import LlamaServerProcess, is_server_running
 
@@ -39,9 +40,10 @@ _HEAD = (
 )
 _RULES = (
     "The text is from an adult visual novel game. Use natural spoken Thai.",
-    "Translate sexual and crude words faithfully; do not soften or censor them.",
+    tones.RULES["raw"],  # replaced per level in build_prompt
     "Keep names, numbers, and currency letters such as P or PP unchanged.",
     "Do not add ครับ or ค่ะ.",
+    "Address the listener as เธอ.",
 )
 # words the model got wrong or drifted on; matched as whole words
 _HINTS = {
@@ -73,6 +75,8 @@ _HINTS = {
     "blow job": "อมควย",
     "slut": "ร่าน",
     "lick": "เลีย",
+    "nipple": "หัวนม",
+    "nipples": "หัวนม",
     "tits": "นม",
     "boobs": "นม",
     "masturbate": "ช่วยตัวเอง",
@@ -132,6 +136,8 @@ _HINTS = {
     "douchebag": "ไอ้เฮงซวย",
     "cunt": "อีสารเลว",
     "whore": "กะหรี่",
+    "filthy whore": "กะหรี่สกปรก",
+    "mating press": "ท่ากดทับ",
     "such a dick": "นิสัยเหี้ย",
     "a jerk": "คนนิสัยแย่",
     "piss off": "ไสหัวไป",
@@ -141,15 +147,202 @@ _HINTS = {
     "screw it in": "ขันให้แน่น",
     "kiss my ass": "ไปตายซะ",
     "retarded": "ปัญญาอ่อน",
-    "you're dead": "แกตายแน่",
+    "you're dead": "เธอตายแน่",
     "deepthroat": "อมลึกถึงคอ",
     "deep throat": "อมลึกถึงคอ",
     "show more skin": "โชว์เนื้อหนังมากขึ้น",
     "bad girl": "สาวดื้อ",
-    "you creep": "ไอ้โรคจิต",
     "suspicion": "ความสงสัย",
     "dexterity": "ความคล่องแคล่ว",
+    # more body, act, item and insult words the model got wrong
+    "areola": "ลานหัวนม",
+    "areolas": "ลานหัวนม",
+    "his shaft": "แท่งควยของเขา",
+    "his member": "ควยของเขา",
+    "nether lips": "กลีบหี",
+    "her folds": "กลีบหีของเธอ",
+    "my privates": "ของสงวนของฉัน",
+    "butthole": "รูตูด",
+    "her rack": "หน้าอกของเธอ",
+    "went down on": "ใช้ปากให้",
+    "titjob": "ใช้นมหนีบ",
+    "tit job": "ใช้นมหนีบ",
+    "footjob": "ใช้เท้าช่วย",
+    "foot job": "ใช้เท้าช่วย",
+    "doggy style": "ท่าหมา",
+    "squirted": "น้ำพุ่ง",
+    "squirting": "น้ำพุ่ง",
+    "ride my cock": "ขย่มควยฉัน",
+    "grind against": "ถูไถ",
+    "eat me out": "เลียหีให้ฉัน",
+    "suck on": "ดูด",
+    "spank": "ตีก้น",
+    "pound me": "กระแทกฉัน",
+    "choke me": "บีบคอฉัน",
+    "milk you dry": "รีดน้ำเธอให้หมดตัว",
+    "rock hard": "แข็งโป๊ก",
+    "i'm getting hard": "ฉันเริ่มแข็งแล้ว",
+    "edge me": "ทำให้ฉันค้างไว้ก่อนเสร็จ",
+    "a virgin": "ซิง",
+    "on the pill": "กินยาคุม",
+    "simp": "พวกคลั่งรักเขาข้างเดียว",
+    "nympho": "คนติดเซ็กส์",
+    "insatiable": "ไม่รู้จักพอ",
+    "lube": "เจลหล่อลื่น",
+    "thong": "จีสตริง",
+    "skimpy": "วาบหวิว",
+    "love hotel": "โรงแรมม่านรูด",
+    "nudes": "รูปโป๊",
+    "a nude": "รูปโป๊",
+    "livestream": "ไลฟ์สด",
+    "livestreaming": "กำลังไลฟ์สด",
+    "camgirl": "สาวไลฟ์แคม",
+    "want more skin": "อยากให้โชว์เนื้อหนังมากขึ้น",
+    "netorare": "โดนแย่งคนรัก",
+    "arousal": "อารมณ์ทางเพศ",
+    "libido": "ความต้องการทางเพศ",
+    "your corruption": "ค่าใจแตกของเธอ",
+    "dirty old man": "ตาแก่ลามก",
+    "prude": "คนหัวโบราณ",
+    "minx": "ยัยตัวแสบ",
+    "gold digger": "ผู้หญิงจับคนรวย",
+    "he's a player": "เขาเป็นคนเจ้าชู้",
+    "man-whore": "ผู้ชายสำส่อน",
+    "skank": "อีร่าน",
+    "hussy": "ยัยใจง่าย",
+    "sick freak": "ไอ้โรคจิต",
+    "peeping tom": "ไอ้ถ้ำมอง",
+    "molester": "ไอ้โรคจิตชอบลวนลาม",
+    "jackass": "ไอ้งั่ง",
+    "dipshit": "ไอ้ควาย",
+    "piece of trash": "ไอ้สวะ",
+    "cut the crap": "เลิกตอแหลได้แล้ว",
+    "full of crap": "ตอแหลทั้งเพ",
+    "fuck this shit": "ช่างแม่งแล้ว",
+    "pain in the ass": "ตัวน่ารำคาญฉิบหาย",
+    "kick his ass": "อัดมันให้น่วม",
+    "move your ass": "รีบขยับตูดหน่อย",
+    "got some nerve": "กล้าดียังไง",
+    "made out on": "จูบนัวกันบน",
+    "made out with": "จูบนัวกับ",
+    "unloaded on my": "แตกใส่",
+    "unloaded on her": "แตกใส่เธอ",
+    "his balls": "ไข่ของเขา",
+    "my balls": "ไข่ของฉัน",
+    "filthy pig": "ไอ้หมูสกปรก",
+    "spread your legs": "อ้าขา",
+    "not so rough": "อย่ารุนแรงนัก",
+    "be gentle": "ทำเบาๆ นะ",
+    "cum for me": "เสร็จให้ฉันดูสิ",
+    "on your knees": "คุกเข่าลง",
+    "say you want it": "พูดมาสิว่าอยากได้",
+    "hymen": "เยื่อพรหมจรรย์",
+    "foreskin": "หนังหุ้มปลาย",
+    "g-spot": "จุดจีสปอต",
+    "pre-cum": "น้ำหล่อลื่น",
+    "love juices": "น้ำหล่อลื่น",
+    "pubic hair": "ขนเพชร",
+    "morning wood": "ควยโด่ตอนเช้า",
+    "hard-on": "ควยแข็ง",
+    "huge knockers": "นมใหญ่เบิ้ม",
+    "her jugs": "เต้าของเธอ",
+    "threesome": "เซ็กส์สามคน",
+    "orgy": "เซ็กส์หมู่",
+    "gangbang": "รุมเย็ด",
+    "masturbation": "การช่วยตัวเอง",
+    "foreplay": "การเล้าโลม",
+    "oral sex": "ออรัลเซ็กส์",
+    "rimjob": "เลียตูด",
+    "voyeur": "พวกถ้ำมอง",
+    "exhibitionist": "คนชอบโชว์",
+    "dry humping": "ถูไถกันทั้งเสื้อผ้า",
+    "impregnate me": "ทำให้ฉันท้อง",
+    "cowgirl position": "ท่าผู้หญิงอยู่บน",
+    "missionary position": "ท่ามิชชันนารี",
+    "cuckold": "คนถูกสวมเขา",
+    "sugar daddy": "เสี่ยเลี้ยง",
+    "pimp": "แมงดา",
+    "strip club": "บาร์เปลื้องผ้า",
+    "lap dance": "เต้นยั่วบนตัก",
+    "hentai": "เฮนไต",
+    "drugged drink": "เครื่องดื่มที่ใส่ยา",
+    "fetish": "ความชอบเฉพาะทาง",
+    "kinks": "รสนิยมบนเตียง",
+    "kinky": "หื่นแปลกๆ",
+    "turn me on": "ทำให้ฉันมีอารมณ์",
+    "turns me on": "ทำให้ฉันมีอารมณ์",
+    "turned me on": "ทำให้ฉันมีอารมณ์",
+    "perverted": "โรคจิต",
+    "perv": "โรคจิต",
+    "hickey": "รอยดูด",
+    "hickeys": "รอยดูด",
+    "topless": "เปลือยอก",
+    "buck naked": "แก้ผ้าล่อนจ้อน",
+    "skinny dipping": "แก้ผ้าเล่นน้ำ",
+    "got laid": "ได้นอนกับคนแล้ว",
+    "spread your cheeks": "แหวกก้น",
+    "on all fours": "คลานสี่ขา",
+    "wrap your lips around": "ใช้ปากอม",
+    "ravish": "จัดหนัก",
+    "straddled": "นั่งคร่อม",
+    "swallow my load": "กลืนน้ำของฉันให้หมด",
+    "blew his load": "แตกจนหมด",
+    "blow my load": "แตก",
+    "going to nut": "จะแตกแล้ว",
+    "don't cum yet": "อย่าเพิ่งแตก",
+    "bareback": "แบบสด",
+    "knocked up": "ท้อง",
+    "missed my period": "ประจำเดือนขาด",
+    "well endowed": "ของใหญ่มาก",
+    "flat-chested": "อกแบน",
+    "huge bust": "หน้าอกใหญ่เบิ้ม",
+    "voluptuous": "อวบอั๋น",
+    "sicko": "ไอ้โรคจิต",
+    "mistress": "นายหญิง",
+    "sex toy": "ของเล่นบนเตียง",
+    "booty call": "นัดมานอนด้วย",
+    "netflix and chill": "ดูหนังแล้วต่อด้วยมีอะไรกัน",
+    "sleeps around": "มั่วไปทั่ว",
+    "two-timer": "คนคบซ้อน",
+    "ogling": "จ้องตาเป็นมัน",
+    "jerking off": "ชักว่าว",
+    "stroking himself": "ชักว่าวอยู่",
+    "touching yourself": "ช่วยตัวเอง",
+    "fingering herself": "เอานิ้วแหย่ตัวเอง",
+    "sniff": "ดม",
+    "spanking": "การตีก้น",
+    "slipped a finger inside": "สอดนิ้วเข้าไปข้างใน",
+    "cheeks of her ass": "แก้มก้นของเธอ",
+    "deep inside": "ลึกเข้าไปข้างใน",
+    "going down on": "ใช้ปากให้",
+    "making out": "จูบนัวกัน",
+    "heavy petting": "ลูบคลำกันหนักๆ",
+    "sexting": "แชตเสียว",
+    "dirty talk": "พูดจาหื่นๆ",
+    "one more round": "อีกสักยก",
+    "morning after pill": "ยาคุมฉุกเฉิน",
+    "birth control": "ยาคุม",
+    "morning sickness": "อาการแพ้ท้อง",
+    "pregnancy test": "ที่ตรวจครรภ์",
+    "brothel": "ซ่อง",
+    "hooker": "กะหรี่",
+    "call girl": "สาวไซด์ไลน์",
+    "stripper": "นักเต้นเปลื้องผ้า",
+    "pole dancing": "เต้นรูดเสา",
+    "peepshow": "โชว์ถ้ำมอง",
+    "glory hole": "รูสวรรค์",
+    "pervy": "หื่น",
+    "lecherous": "หื่นกาม",
+    "horny bastard": "ไอ้หื่น",
+    "your bulge": "เป้าตุงของเธอ",
+    "his bulge": "เป้าตุงของเขา",
+    "let's make out": "มาจูบนัวกัน",
+    "wanna make out": "อยากจูบนัวกันไหม",
+    "take it all in your mouth": "อมให้หมด",
 }
+
+# hand-written entries win over composed ones
+_HINTS = {**composed.HINTS, **_HINTS}
 
 
 # phrases that mean something else only in a sex scene
@@ -162,6 +355,22 @@ _SCENE_HINTS = {
     "suck it": "อมมัน",
     "gonna shoot": "จะแตกแล้ว",
     "about to explode": "จะแตกแล้ว",
+    "i'm on the edge": "ฉันใกล้เสร็จแล้ว",
+    "i'm dripping": "ฉันแฉะเยิ้มแล้ว",
+    "going to explode": "จะแตกแล้ว",
+    "i'm sore": "ฉันระบมไปหมด",
+    "his seed": "น้ำเชื้อของเขา",
+    "i came already": "เสร็จไปแล้ว",
+    "did you just come": "เพิ่งเสร็จไปใช่ไหม",
+    "don't make me come": "อย่าเพิ่งทำให้เสร็จ",
+    "i'm about to burst": "จะแตกแล้ว",
+    "keep it in": "คาไว้ข้างใน",
+    "fooling around": "นัวเนียกัน",
+    "fooled around": "นัวเนียกัน",
+    "fool around": "นัวเนียกัน",
+    "submissive": "ชอบเป็นฝ่ายถูกคุม",
+    "make out": "จูบนัว",
+    "my load": "น้ำของฉัน",
 }
 _SEXUAL_SCENE_RE = re.compile(
     r"(?<!\w)(breasts?|tits|boobs|nipples?|pussy|cock|panties|naked|sex|cum|cumming|moan\w*|horny|turned on|"
@@ -171,9 +380,10 @@ _SEXUAL_SCENE_RE = re.compile(
 
 
 def _matching_terms(text: str, table: Mapping[str, str]) -> list[tuple[str, str]]:
+    lowered = text.lower()
     return [
         (term, thai) for term, thai in table.items()
-        if term and re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text, re.IGNORECASE)
+        if term and term.lower() in lowered and re.search(rf"(?<!\w){re.escape(term)}(?!\w)", text, re.IGNORECASE)
     ]
 
 
@@ -198,6 +408,8 @@ def build_messages(
     text: str,
     glossary: Mapping[str, str] | None = None,
     context: Sequence[tuple[str, str]] = (),
+    tone: str = tones.DEFAULT,
+    speaker: str | None = None,
 ) -> list[dict]:
     """Earlier dialogue goes in as already-answered turns, so the model knows
     who and what "it", "that" or "I'm coming" refers to without translating
@@ -212,10 +424,32 @@ def build_messages(
             if not text.startswith(source) and not source.startswith(text) and len(source) <= _CONTEXT_MAX_CHARS
         ]
         for source, thai in earlier[-_CONTEXT_LINES:]:
-            messages.append({"role": "user", "content": build_prompt(source, glossary)})
+            messages.append({"role": "user", "content": build_prompt(source, glossary, tone=tone)})
             messages.append({"role": "assistant", "content": thai})
-    messages.append({"role": "user", "content": build_prompt(text, glossary, sexual_scene)})
+    prompt = build_prompt(text, glossary, sexual_scene, tone, speaker if is_dialogue(text) else None)
+    messages.append({"role": "user", "content": prompt})
     return messages
+
+
+def cache_key(
+    text: str,
+    earlier: Sequence[str] = (),
+    tone: str = tones.DEFAULT,
+    speaker: str | None = None,
+    terms: Mapping[str, str] | None = None,
+    game: str = "",
+) -> str:
+    """The sentence, tagged with whatever would change its translation here:
+    scene, language level, a male speaker, or one of this game's own terms.
+    Untagged sentences are shared by everything."""
+    key = context_key(text, earlier)
+    if tone != tones.DEFAULT and _matching_terms(text, dict.fromkeys(tones.depends_on_tone(), "")):
+        key += f"  [{tones.LABELS[tone]}]"
+    if speaker == "m" and is_dialogue(text):
+        key += "  [ชาย]"
+    if terms and _matching_terms(text, terms):
+        key += f"  [{game}]"
+    return key
 
 
 def context_key(text: str, earlier: Sequence[str]) -> str:
@@ -231,12 +465,18 @@ def context_key(text: str, earlier: Sequence[str]) -> str:
 
 def rules_id() -> str:
     """Changes whenever the prompt rules do, so old cached output is redone."""
-    rules = json.dumps([_RULES, _HINTS, _SCENE_HINTS], ensure_ascii=False, sort_keys=True)
+    rules = json.dumps([_RULES, _HINTS, _SCENE_HINTS, tones.TABLES], ensure_ascii=False, sort_keys=True)
     return hashlib.sha1(rules.encode("utf-8")).hexdigest()[:12]
 
 
-def build_prompt(text: str, glossary: Mapping[str, str] | None = None, sexual_scene: bool = False) -> str:
-    hints = dict(_HINTS)
+def build_prompt(
+    text: str,
+    glossary: Mapping[str, str] | None = None,
+    sexual_scene: bool = False,
+    tone: str = tones.DEFAULT,
+    speaker: str | None = None,
+) -> str:
+    hints = {**_HINTS, **tones.hints(tone)}
     if sexual_scene:
         hints.update(_SCENE_HINTS)
         text_for_match = text.replace("\u2019", "'")
@@ -244,7 +484,10 @@ def build_prompt(text: str, glossary: Mapping[str, str] | None = None, sexual_sc
         text_for_match = text
     for term, thai in (glossary or {}).items():
         hints[term.lower()] = thai
-    rules = list(_RULES) + [f'Translate "{term}" as "{thai}".' for term, thai in _drop_covered(_matching_terms(text_for_match, hints))]
+    base = [tones.RULES[tone] if rule == tones.RULES["raw"] else rule for rule in _RULES]
+    if speaker == "m":  # Thai "I" depends on it; a woman is the model's default
+        base.append("The speaker is a man: translate I and me as ผม.")
+    rules = base + [f'Translate "{term}" as "{thai}".' for term, thai in _drop_covered(_matching_terms(text_for_match, hints))]
     numbered = "\n".join(f"{i}. {rule}" for i, rule in enumerate(rules, 1))
     return f"{_HEAD}\nRules:\n{numbered}\nSource Text:\n{text}"
 
@@ -357,9 +600,14 @@ class LlmTranslator:
             _servers[key] = server
         return True
 
-    def _one(self, text: str, context: Sequence[tuple[str, str]] = ()) -> str:
+    def _one(
+        self, text: str, context: Sequence[tuple[str, str]] = (), tone: str = tones.DEFAULT,
+        speaker: str | None = None, terms: Mapping[str, str] | None = None,
+    ) -> str:
         payload = json.dumps({
-            "messages": build_messages(uncensor(text), self.glossary, context),
+            "messages": build_messages(
+                uncensor(text), {**self.glossary, **(terms or {})}, context, tones.normalize(tone), speaker,
+            ),
             "temperature": 0,
             "max_tokens": min(400, 40 + 3 * len(text)),
         }).encode("utf-8")
@@ -374,5 +622,16 @@ class LlmTranslator:
         except (urllib.error.URLError, OSError, KeyError, IndexError, json.JSONDecodeError) as exc:
             raise RuntimeError(f"llama-server call failed: {exc}") from exc
 
-    def translate(self, texts: Sequence[str], context: Sequence[tuple[str, str]] = ()) -> list[str]:
-        return list(self._pool.map(lambda text: self._one(text, context), texts))
+    def translate(
+        self,
+        texts: Sequence[str],
+        context: Sequence[tuple[str, str]] = (),
+        tone: str = tones.DEFAULT,
+        speakers: Sequence[str | None] = (),
+        terms: Mapping[str, str] | None = None,
+    ) -> list[str]:
+        """speakers: "m", "f" or None for each text."""
+        who = list(speakers) or [None] * len(texts)
+        return list(self._pool.map(
+            lambda pair: self._one(pair[0], context, tone, pair[1], terms), zip(texts, who)
+        ))

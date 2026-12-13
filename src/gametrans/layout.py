@@ -142,6 +142,10 @@ def merge_lines(lines: list[OcrLine], cfg: Any = None) -> list[Block]:
             # a speaker name above its line: one word set well apart
             if len(ob.texts) == 1 and " " not in ob.texts[0].strip() and gap > 0.5 * h:
                 continue
+            # capitals set well apart are two labels (checkboxes, choices);
+            # a wrapped all-caps paragraph is set much tighter
+            if gap > 0.6 * h and ob.texts[-1].isupper() and ln.text.isupper():
+                continue
             ratio = h / ob.line_h
             if not (0.7 <= ratio <= 1.4):
                 continue

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <rect width="256" height="256" rx="52" fill="#2a2168"/>
+  <path d="M60 30 H196 Q228 30 228 62 V158 Q228 190 196 190 H122 L62 236 L72 190 H60 Q28 190 28 158 V62 Q28 30 60 30 Z" fill="#ffb938"/>
+  <text x="128" y="162" font-family="Leelawadee UI" font-weight="bold" font-size="158" text-anchor="middle" fill="#1b1545">ก</text>
+</svg>
