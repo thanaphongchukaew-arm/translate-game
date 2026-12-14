@@ -28,6 +28,7 @@ from typing import Mapping, Sequence
 from gametrans import composed, tones
 from gametrans.interjections import uncensor
 from gametrans.llm_server import LlamaServerProcess, is_server_running
+from gametrans.vocab_hints import VOCAB
 
 logger = logging.getLogger("gametrans.translate_llm")
 
@@ -44,6 +45,14 @@ _RULES = (
     "Keep names, numbers, and currency letters such as P or PP unchanged.",
     "Do not add ครับ or ค่ะ.",
     "Address the listener as เธอ.",
+    "Translate idioms and slang by their meaning, never word for word.",
+    "Leave no English words except names.",
+)
+# a button or item name gets its own instructions: told it is a visual novel
+# line, the model spells the English sounds in Thai ("ฟรอสต์ แวนด์")
+_LABEL_HEAD = (
+    "Translate this video game item or menu name into Thai. Translate the meaning; "
+    "do not spell the English sounds in Thai. Return only the Thai name."
 )
 # words the model got wrong or drifted on; matched as whole words
 _HINTS = {
@@ -160,6 +169,7 @@ _HINTS = {
     "his shaft": "แท่งควยของเขา",
     "his member": "ควยของเขา",
     "nether lips": "กลีบหี",
+    "crotch": "เป้า",
     "her folds": "กลีบหีของเธอ",
     "my privates": "ของสงวนของฉัน",
     "butthole": "รูตูด",
@@ -342,11 +352,13 @@ _HINTS = {
 }
 
 # hand-written entries win over composed ones
-_HINTS = {**composed.HINTS, **_HINTS}
+_HINTS = {**VOCAB, **composed.HINTS, **_HINTS}
 
 
 # phrases that mean something else only in a sex scene
 _SCENE_HINTS = {
+    "not so hard": "อย่าแรงนัก",
+    "about to cum": "จะเสร็จแล้ว",
     "i'm coming": "ฉันจะเสร็จแล้ว",
     "i'm gonna come": "ฉันจะเสร็จแล้ว",
     "i'm so close": "ฉันใกล้เสร็จแล้ว",
@@ -465,7 +477,7 @@ def context_key(text: str, earlier: Sequence[str]) -> str:
 
 def rules_id() -> str:
     """Changes whenever the prompt rules do, so old cached output is redone."""
-    rules = json.dumps([_RULES, _HINTS, _SCENE_HINTS, tones.TABLES], ensure_ascii=False, sort_keys=True)
+    rules = json.dumps([_RULES, _LABEL_HEAD, _HINTS, _SCENE_HINTS, tones.TABLES], ensure_ascii=False, sort_keys=True)
     return hashlib.sha1(rules.encode("utf-8")).hexdigest()[:12]
 
 
@@ -484,10 +496,14 @@ def build_prompt(
         text_for_match = text
     for term, thai in (glossary or {}).items():
         hints[term.lower()] = thai
+    for_term = 'Translate "{}" as "{}".'.format
+    matched = [for_term(term, thai) for term, thai in _drop_covered(_matching_terms(text_for_match, hints))]
+    if not is_dialogue(text):
+        return "\n".join([_LABEL_HEAD, *matched, text])
     base = [tones.RULES[tone] if rule == tones.RULES["raw"] else rule for rule in _RULES]
     if speaker == "m":  # Thai "I" depends on it; a woman is the model's default
         base.append("The speaker is a man: translate I and me as ผม.")
-    rules = base + [f'Translate "{term}" as "{thai}".' for term, thai in _drop_covered(_matching_terms(text_for_match, hints))]
+    rules = base + matched
     numbered = "\n".join(f"{i}. {rule}" for i, rule in enumerate(rules, 1))
     return f"{_HEAD}\nRules:\n{numbered}\nSource Text:\n{text}"
 
